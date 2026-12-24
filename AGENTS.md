@@ -4,6 +4,8 @@ Repo `inathael-58/SillyTavern-Auralis` · SillyTavern extension · version **0.1
 
 Read `SPEC.md` before writing code. Follow its exact scope, API contract, UI guardrails, and non-goals.
 
+Before changing or syncing shared modules or creating an extension, read `AGENTS.md` in `inathael-58/TavernKit`.
+
 ## What it does
 
 On-demand, tap-to-speak narration inside SillyTavern chats using **Gemini 3.8 Flash TTS (`v1beta`)**. Injects inline speaker buttons after `<q>` (dialogue) and `<p>` (narration), supports text-selection reading, separates Narrator and per-character voices (preset voices or Voice Design `voice_...` IDs), and exports single `.wav` clips (using iOS Share Sheet on iPhone/iPad).
