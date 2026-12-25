@@ -49,23 +49,60 @@ function voiceSelect(voices, value) {
     return select;
 }
 
-export function mountSettings({ host, state, audio, diagnostics, version, update, setEnabled }) {
+export function mountSettings({ host, state, audio, diagnostics, version, update, setEnabled, checkVersion, reloadLatest }) {
     const data = state.settings();
     const root = document.createElement('div');
     root.id = 'aur_settings';
     root.className = 'aur-settings inline-drawer';
     root.innerHTML = `
         <div class="inline-drawer-toggle inline-drawer-header">
-            <b>Auralis</b><i class="inline-drawer-icon fa-solid fa-circle-chevron-down down" aria-hidden="true"></i>
+            <b>Auralis <small class="aur-vertag"></small></b><i class="inline-drawer-icon fa-solid fa-circle-chevron-down down" aria-hidden="true"></i>
         </div>
         <div class="inline-drawer-content">
+            <div class="aur-version-bar" data-aur="version"></div>
             <section class="aur-section"><h4>การเชื่อมต่อ</h4><div data-aur="connection"></div></section>
             <section class="aur-section"><h4>การทำงาน</h4><div data-aur="behavior"></div></section>
             <section class="aur-section"><h4>คลังเสียง</h4><div data-aur="library"></div></section>
             <section class="aur-section"><h4>เสียงของบอทนี้</h4><div data-aur="mapping"></div></section>
             <section class="aur-section"><h4>วินิจฉัย</h4><div data-aur="diagnostics"></div></section>
         </div>`;
+    root.querySelector('.aur-vertag').textContent = 'v' + version;
     const part = name => root.querySelector('[data-aur="' + name + '"]');
+
+    const versionBar = part('version');
+    const checkBtn = action('เช็คเวอร์ชัน', async () => {
+        checkBtn.disabled = true;
+        try {
+            await checkVersion?.();
+        } finally {
+            checkBtn.disabled = false;
+        }
+    }, 'fa-magnifying-glass');
+    const reloadBtn = action('โหลดเวอร์ชันล่าสุด', () => reloadLatest?.(), 'fa-rotate');
+    reloadBtn.title = 'ดึงไฟล์ของ Auralis จากเซิร์ฟเวอร์ใหม่ทั้งหมดแล้วโหลดหน้าใหม่';
+    const verLine = document.createElement('div');
+    verLine.className = 'aur-verline';
+    const currentVer = document.createElement('b');
+    currentVer.textContent = 'v' + version;
+    const remoteSpan = document.createElement('span');
+    verLine.append('ที่รันอยู่: ', currentVer, remoteSpan);
+    versionBar.append(actions(checkBtn, reloadBtn), verLine);
+
+    function setVersionStatus(remote, stale) {
+        remoteSpan.replaceChildren();
+        if (!remote) return;
+        if (stale) {
+            const ver = document.createElement('b');
+            ver.textContent = 'v' + remote;
+            const note = document.createElement('span');
+            note.className = 'aur-stale';
+            note.textContent = 'ยังไม่ได้โหลด · กด โหลดเวอร์ชันล่าสุด';
+            remoteSpan.append(' · ติดตั้งไว้ ', ver, ' ', note);
+        } else {
+            remoteSpan.textContent = ' · เป็นเวอร์ชันล่าสุดที่ติดตั้งไว้แล้ว';
+        }
+    }
+
     const connection = part('connection');
     const key = field(data.apiKey);
     key.type = 'password';
@@ -291,5 +328,5 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
     renderLibrary();
     refreshBot();
     host.append(root);
-    return { refreshBot };
+    return { refreshBot, setVersionStatus };
 }

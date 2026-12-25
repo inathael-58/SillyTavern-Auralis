@@ -2,12 +2,27 @@ import { createDiagnostics } from './diagnostics.js';
 import { installThemePalette } from './theme-palette.js';
 import { createAudio } from './src/audio.js';
 import { createChatControls } from './src/dom.js';
+import { isNewerVersion } from './src/lib.js';
 import { mountSettings } from './src/settings-ui.js';
 import { createSheet } from './src/sheet.js';
 import { createState } from './src/state.js';
 
-const VERSION = '0.1.1';
+const VERSION = '0.1.2';
 const BASE_URL = new URL('.', import.meta.url);
+const FILES = [
+    'manifest.json',
+    'index.js',
+    'style.css',
+    'theme-palette.js',
+    'diagnostics.js',
+    'src/api.js',
+    'src/audio.js',
+    'src/dom.js',
+    'src/lib.js',
+    'src/settings-ui.js',
+    'src/sheet.js',
+    'src/state.js',
+];
 const NO_VOICE = 'ยังไม่มีเสียงในคลัง · เพิ่มเสียงในหน้าตั้งค่า Auralis';
 
 function init() {
@@ -52,6 +67,58 @@ function init() {
         installThemePalette({ prefix: 'aur' });
     } catch (error) {
         diagnostics.reportError('โหลดสีธีมไม่ได้', error);
+    }
+
+    let remoteVersion = '';
+    let versionCheckedAt = 0;
+    let versionToastShown = false;
+    let settings;
+
+    async function reloadLatest() {
+        try {
+            globalThis.toastr?.info('กำลังดึงไฟล์ใหม่…', 'Auralis', { timeOut: 2000 });
+            await Promise.all(FILES.map(file => fetch(new URL(file, BASE_URL), { cache: 'reload' }).catch(() => null)));
+        } finally {
+            globalThis.location.reload();
+        }
+    }
+
+    async function checkRemoteVersion(force = false) {
+        if (!force && Date.now() - versionCheckedAt < 10 * 60_000) return remoteVersion;
+        versionCheckedAt = Date.now();
+        try {
+            const response = await fetch(new URL('manifest.json', BASE_URL), { cache: 'no-store' });
+            remoteVersion = response.ok ? String((await response.json())?.version ?? '').trim() : '';
+        } catch {
+            remoteVersion = '';
+        }
+        const stale = Boolean(remoteVersion && isNewerVersion(remoteVersion, VERSION));
+        settings?.setVersionStatus(remoteVersion, stale);
+        if (stale && !versionToastShown) {
+            versionToastShown = true;
+            const safeRemote = remoteVersion.replace(/[<>&"]/g, '');
+            globalThis.toastr?.info(
+                `ติดตั้ง v${safeRemote} ไว้แล้ว แต่หน้านี้ยังรัน v${VERSION} อยู่<br>แตะที่นี่เพื่อโหลดเวอร์ชันใหม่`,
+                'Auralis',
+                {
+                    timeOut: 0,
+                    extendedTimeOut: 0,
+                    closeButton: true,
+                    escapeHtml: false,
+                    onclick: reloadLatest,
+                },
+            );
+        }
+        return remoteVersion;
+    }
+
+    async function checkVersionManual() {
+        const remote = await checkRemoteVersion(true);
+        if (!remote) globalThis.toastr?.warning('อ่านเวอร์ชันบนเซิร์ฟเวอร์ไม่ได้', 'Auralis');
+        else if (!isNewerVersion(remote, VERSION)) {
+            globalThis.toastr?.success(`v${VERSION} เป็นเวอร์ชันล่าสุดที่ติดตั้งไว้แล้ว`, 'Auralis');
+        }
+        return remote;
     }
 
     try {
@@ -106,7 +173,17 @@ function init() {
         }
 
         const host = document.querySelector('#extensions_settings2') ?? document.querySelector('#extensions_settings');
-        const settings = host && mountSettings({ host, state, audio, diagnostics, version: VERSION, update, setEnabled });
+        settings = host && mountSettings({
+            host,
+            state,
+            audio,
+            diagnostics,
+            version: VERSION,
+            update,
+            setEnabled,
+            checkVersion: checkVersionManual,
+            reloadLatest,
+        });
 
         function setEnabled(enabled) {
             const key = state.currentBot();
@@ -164,9 +241,12 @@ function init() {
             version: VERSION,
             setEnabled,
             isEnabled: () => !!state.bot()?.enabled,
+            checkVersion: () => checkRemoteVersion(true),
+            reload: reloadLatest,
             debug: diagnostics.run,
         };
         update();
+        checkRemoteVersion(true);
     } catch (error) {
         diagnostics.reportError('เริ่มต้น Auralis ไม่ได้', error);
     }

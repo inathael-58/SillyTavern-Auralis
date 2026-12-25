@@ -173,6 +173,34 @@ body.aur-disabled .aur-btn,
     color: var(--aur-fg);
 }
 
+.aur-settings .aur-vertag {
+    font-size: 0.8em;
+    font-weight: 400;
+    color: var(--aur-p-muted, GrayText);
+    margin-inline-start: 0.25rem;
+}
+
+.aur-settings .aur-version-bar {
+    min-width: 0;
+    padding: 0.55rem 0.65rem 0.45rem;
+}
+
+.aur-settings .aur-verline {
+    margin-top: 0.35rem;
+    font-size: 0.9em;
+    color: var(--aur-p-muted, GrayText);
+    overflow-wrap: anywhere;
+}
+
+.aur-settings .aur-verline > b {
+    color: var(--aur-fg);
+}
+
+.aur-settings .aur-stale {
+    color: var(--aur-p-warn, CanvasText);
+    font-weight: 600;
+}
+
 .aur-settings .aur-section {
     min-width: 0;
     padding: 0.65rem;

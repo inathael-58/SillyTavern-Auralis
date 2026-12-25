@@ -42,3 +42,14 @@ export function wavFilename(speaker, date = new Date()) {
         .replace(/^_+|_+$/g, '')).slice(0, 60).join('');
     return ['auralis', safe || 'clip', day, time].join('_') + '.wav';
 }
+
+export function isNewerVersion(remote, current) {
+    const parse = value => String(value ?? '').trim().replace(/^v/i, '').split('.').map(part => Number.parseInt(part, 10) || 0);
+    const next = parse(remote);
+    const prev = parse(current);
+    for (let i = 0; i < Math.max(next.length, prev.length); i++) {
+        const diff = (next[i] ?? 0) - (prev[i] ?? 0);
+        if (diff !== 0) return diff > 0;
+    }
+    return false;
+}
