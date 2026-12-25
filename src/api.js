@@ -1,7 +1,7 @@
-import { cleanText } from './lib.js';
+import { DEFAULT_MODEL, cleanText, isGemini25Model, isVoiceDesignId } from './lib.js';
 
-const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
-const MODEL = 'gemini-3.8-flash-tts';
+const INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+const MODELS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/';
 const PASSTHROUGH_MIMES = new Set([
     'audio/mpeg',
     'audio/mp3',
@@ -208,38 +208,76 @@ export function summarizeAudioResponse(result) {
     return parts.join('; ').slice(0, 180);
 }
 
-function httpError(status) {
+export function buildTtsRequest({ apiKey, model, text, voiceId, style }) {
+    const cleaned = cleanText(text);
+    if (!cleaned) throw new Error('ไม่มีข้อความให้อ่าน');
+    const trimmedKey = String(apiKey ?? '').trim();
+    if (!trimmedKey) throw new Error('ใส่ API Key ในการตั้งค่า Auralis');
+    const resolvedModel = model === undefined ? DEFAULT_MODEL : String(model ?? '').trim();
+    if (!resolvedModel) throw new Error('ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ');
+    const resolvedVoice = String(voiceId ?? '').trim();
+    if (!resolvedVoice) throw new Error('ตรวจ Voice ID ในคลังเสียง');
+    const resolvedStyle = String(style ?? '').trim();
+
+    if (isGemini25Model(resolvedModel)) {
+        if (isVoiceDesignId(resolvedVoice)) {
+            throw new Error('รุ่น 2.5 ไม่รองรับ Voice Design ID (voice_...) · เปลี่ยนเป็นเสียง preset หรือใช้รุ่น 3.8');
+        }
+        const url = new URL(MODELS_ENDPOINT + encodeURIComponent(resolvedModel) + ':generateContent');
+        url.searchParams.set('key', trimmedKey);
+        return {
+            model: resolvedModel,
+            url,
+            body: {
+                contents: [{ parts: [{ text: resolvedStyle ? `${resolvedStyle}: ${cleaned}` : cleaned }] }],
+                generationConfig: {
+                    responseModalities: ['AUDIO'],
+                    speechConfig: {
+                        voiceConfig: {
+                            prebuiltVoiceConfig: { voiceName: resolvedVoice },
+                        },
+                    },
+                },
+            },
+        };
+    }
+
+    const content = { type: 'text', text: cleaned };
+    if (resolvedStyle) content.annotations = [{ type: 'speech_metadata', style: resolvedStyle }];
+    const url = new URL(INTERACTIONS_ENDPOINT);
+    url.searchParams.set('key', trimmedKey);
+    return {
+        model: resolvedModel,
+        url,
+        body: {
+            model: resolvedModel,
+            input: [{ type: 'user_input', content: [content] }],
+            response_format: { type: 'audio' },
+            generation_config: { speech_config: [{ voice: resolvedVoice }] },
+        },
+    };
+}
+
+function httpError(status, model) {
     const hints = {
-        400: 'ตรวจ Voice ID และข้อความ',
+        400: 'ตรวจ Voice ID โมเดล และข้อความ',
         401: 'ตรวจ API Key ในการเชื่อมต่อ',
         403: 'ตรวจสิทธิ์ API Key ในการเชื่อมต่อ',
-        404: 'ตรวจว่าโปรเจกต์เข้าถึง Gemini 3.8 Flash TTS ได้',
+        404: 'ตรวจว่าโปรเจกต์เข้าถึงโมเดล ' + (model || DEFAULT_MODEL) + ' ได้',
         429: 'ตรวจโควตา API หรือรอสักครู่แล้วลองใหม่',
     };
     return new Error('API ตอบ ' + status + ' · ' + (hints[status] ?? 'ลองใหม่'));
 }
 
-export async function synthesize({ apiKey, text, voiceId, style, signal }) {
-    const cleaned = cleanText(text);
-    if (!cleaned) throw new Error('ไม่มีข้อความให้อ่าน');
-    if (!apiKey?.trim()) throw new Error('ใส่ API Key ในการตั้งค่า Auralis');
-    if (!voiceId?.trim()) throw new Error('ตรวจ Voice ID ในคลังเสียง');
-    const content = { type: 'text', text: cleaned };
-    if (style?.trim()) content.annotations = [{ type: 'speech_metadata', style: style.trim() }];
-    const url = new URL(ENDPOINT);
-    url.searchParams.set('key', apiKey.trim());
+export async function synthesize({ apiKey, model, text, voiceId, style, signal }) {
+    const request = buildTtsRequest({ apiKey, model, text, voiceId, style });
     let response;
     try {
-        response = await fetch(url, {
+        response = await fetch(request.url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal,
-            body: JSON.stringify({
-                model: MODEL,
-                input: [{ type: 'user_input', content: [content] }],
-                response_format: { type: 'audio' },
-                generation_config: { speech_config: [{ voice: voiceId.trim() }] },
-            }),
+            body: JSON.stringify(request.body),
         });
     } catch (error) {
         if (error.name === 'AbortError') throw error;
@@ -247,9 +285,9 @@ export async function synthesize({ apiKey, text, voiceId, style, signal }) {
     }
     if (!response.ok) {
         const body = await response.text().catch(() => '');
-        const snippet = body.replaceAll(apiKey.trim(), '[redacted]').replace(/\s+/g, ' ').trim().slice(0, 240);
+        const snippet = body.replaceAll(String(apiKey ?? '').trim(), '[redacted]').replace(/\s+/g, ' ').trim().slice(0, 240);
         console.warn('[Auralis] API error', response.status, snippet);
-        throw httpError(response.status);
+        throw httpError(response.status, request.model);
     }
     let result;
     try {

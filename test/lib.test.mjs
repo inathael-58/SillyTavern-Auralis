@@ -1,6 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCacheKey, cleanText, resolveSpeaker, wavFilename } from '../src/lib.js';
+import {
+    CUSTOM_MODEL_VALUE,
+    DEFAULT_MODEL,
+    buildCacheKey,
+    cleanText,
+    isGemini25Model,
+    isVoiceDesignId,
+    normalizePlaybackRate,
+    resolveModel,
+    resolveSpeaker,
+    wavFilename,
+} from '../src/lib.js';
 
 const voices = ['first', 'npc', 'author', 'main', 'narrator'].map(id => ({ id }));
 const bot = { narratorVoice: 'narrator', characterVoice: 'main', voiceMap: { มีนา: 'npc', อาร์ต: 'author' } };
@@ -34,9 +45,42 @@ test('uses the narrator voice for narration regardless of author or nearby names
     assert.equal(resolve({ narration: true, bot: { ...bot, narratorVoice: '' } }).voice, voices[0]);
 });
 
-test('includes voice, style, and cleaned text in the cache key', () => {
-    assert.equal(buildCacheKey('Charon', 'calm', 'สวัสดี'), 'Charon::calm::สวัสดี');
-    assert.equal(buildCacheKey('voice_123', undefined, 'สวัสดี'), 'voice_123::::สวัสดี');
+test('includes model, voice, style, and cleaned text in collision-safe cache keys', () => {
+    assert.equal(
+        buildCacheKey('gemini-3.8-flash-lite-tts', 'Charon', 'calm', 'สวัสดี'),
+        JSON.stringify(['gemini-3.8-flash-lite-tts', 'Charon', 'calm', 'สวัสดี']),
+    );
+    assert.equal(
+        buildCacheKey('', 'voice_123', undefined, 'สวัสดี'),
+        JSON.stringify(['', 'voice_123', '', 'สวัสดี']),
+    );
+    assert.equal(
+        buildCacheKey('Charon', 'calm', 'สวัสดี'),
+        JSON.stringify(['Charon', 'calm', 'สวัสดี']),
+    );
+    assert.notEqual(
+        buildCacheKey(DEFAULT_MODEL, 'Charon', 'นุ่มนวล::ช้า', 'สวัสดี'),
+        buildCacheKey(DEFAULT_MODEL, 'Charon', 'นุ่มนวล', 'ช้า::สวัสดี'),
+    );
+});
+
+test('resolves models, detects Gemini 2.5 and voice design IDs, and normalizes playback rates', () => {
+    assert.equal(resolveModel({}), DEFAULT_MODEL);
+    assert.equal(resolveModel({ model: 'gemini-3.8-flash-lite-tts' }), 'gemini-3.8-flash-lite-tts');
+    assert.equal(resolveModel({ model: CUSTOM_MODEL_VALUE, customModel: ' gemini-3.9-tts ' }), 'gemini-3.9-tts');
+    assert.equal(resolveModel({ model: CUSTOM_MODEL_VALUE, customModel: '   ' }), '');
+
+    assert.equal(isGemini25Model('gemini-2.5-flash-preview-tts'), true);
+    assert.equal(isGemini25Model('gemini-2.5-pro-preview-tts'), true);
+    assert.equal(isGemini25Model('gemini-3.8-flash-tts'), false);
+
+    assert.equal(isVoiceDesignId('voice_n2maxtvum207'), true);
+    assert.equal(isVoiceDesignId('Charon'), false);
+
+    assert.equal(normalizePlaybackRate(1.15), 1.15);
+    assert.equal(normalizePlaybackRate('0.85'), 0.85);
+    assert.equal(normalizePlaybackRate(2.5), 1);
+    assert.equal(normalizePlaybackRate(undefined), 1);
 });
 
 test('builds a timestamped wav filename safe for Thai names and paths', () => {

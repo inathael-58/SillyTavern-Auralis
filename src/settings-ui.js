@@ -1,4 +1,5 @@
 import { button } from './dom.js';
+import { CUSTOM_MODEL_VALUE, PLAYBACK_RATES, TTS_MODELS, isGemini25Model, normalizePlaybackRate, resolveModel } from './lib.js';
 
 function action(text, handler, icon) {
     const control = button(text, icon, 'menu_button');
@@ -107,6 +108,32 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
     const key = field(data.apiKey);
     key.type = 'password';
     key.autocomplete = 'off';
+
+    const modelSelect = document.createElement('select');
+    modelSelect.className = 'text_pole';
+    for (const option of TTS_MODELS) modelSelect.add(new Option(option.label, option.value));
+    const isKnownModel = TTS_MODELS.some(option => option.value === data.model);
+    if (!isKnownModel) {
+        data.customModel = data.model;
+        data.model = CUSTOM_MODEL_VALUE;
+    }
+    modelSelect.value = data.model;
+
+    const customModelInput = field(data.customModel);
+    customModelInput.placeholder = 'เช่น gemini-3.8-flash-tts';
+    customModelInput.autocomplete = 'off';
+    const customModelRow = row('ชื่อโมเดล', customModelInput);
+    const modelHint = document.createElement('small');
+    modelHint.className = 'aur-hint';
+
+    function syncModelUi() {
+        customModelRow.hidden = modelSelect.value !== CUSTOM_MODEL_VALUE;
+        const effective = resolveModel(data);
+        modelHint.textContent = isGemini25Model(effective)
+            ? 'รุ่น 2.5 ใช้ได้เฉพาะชื่อเสียง preset ของ Gemini (ไม่รองรับ voice_...)'
+            : '';
+    }
+
     const connectionStatus = statusLine();
     const sample = { voiceId: 'Charon', style: '' };
 
@@ -131,7 +158,29 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
         state.save();
         connectionStatus.textContent = '';
     });
-    connection.append(row('API Key', key), action('ทดสอบ', event => test(sample, connectionStatus, event.currentTarget)), connectionStatus);
+    modelSelect.addEventListener('change', () => {
+        data.model = modelSelect.value;
+        audio.stop();
+        state.save();
+        syncModelUi();
+        connectionStatus.textContent = '';
+    });
+    customModelInput.addEventListener('input', () => {
+        data.customModel = customModelInput.value.trim();
+        audio.stop();
+        state.save();
+        syncModelUi();
+        connectionStatus.textContent = '';
+    });
+    syncModelUi();
+    connection.append(
+        row('API Key', key),
+        row('โมเดลเสียง', modelSelect),
+        customModelRow,
+        modelHint,
+        action('ทดสอบ', event => test(sample, connectionStatus, event.currentTarget)),
+        connectionStatus,
+    );
 
     const behavior = part('behavior');
     function checkbox(label, get, set) {
@@ -159,6 +208,24 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
             update();
             if (name === 'defaultEnabledForNewBots') refreshBot();
         });
+    }
+
+    const speedSelect = document.createElement('select');
+    speedSelect.className = 'text_pole';
+    for (const rate of PLAYBACK_RATES) {
+        const label = rate === 1 ? '1.0x' : rate + 'x';
+        speedSelect.add(new Option(label, String(rate)));
+    }
+    speedSelect.value = String(normalizePlaybackRate(data.playbackRate));
+    speedSelect.addEventListener('change', () => {
+        data.playbackRate = normalizePlaybackRate(speedSelect.value);
+        audio.setPlaybackRate(data.playbackRate);
+        state.save();
+    });
+    behavior.append(row('ความเร็วเสียง', speedSelect));
+
+    function refreshControls() {
+        speedSelect.value = String(normalizePlaybackRate(state.settings().playbackRate));
     }
 
     const library = part('library');
@@ -328,5 +395,5 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
     renderLibrary();
     refreshBot();
     host.append(root);
-    return { refreshBot, setVersionStatus };
+    return { refreshBot, refreshControls, setVersionStatus };
 }

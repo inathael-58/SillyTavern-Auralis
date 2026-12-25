@@ -22,7 +22,9 @@ html.aur-pal :is(#aur_settings, #aur_sheet) {
 
 body.aur-disabled .aur-btn,
 .aur-btn[hidden],
-#aur_sheet[hidden] {
+#aur_sheet[hidden],
+.aur-settings [hidden],
+#aur_sheet [hidden] {
     display: none;
 }
 
@@ -138,6 +140,38 @@ body.aur-disabled .aur-btn,
     margin-block: 0.65rem;
 }
 
+.aur-sheet-group {
+    min-width: 0;
+    margin-block: 0.65rem;
+}
+
+.aur-sheet-label {
+    display: block;
+    font-size: 0.9em;
+    color: var(--aur-p-muted, GrayText);
+}
+
+.aur-style-input {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    margin-top: 0.25rem;
+}
+
+.aur-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 0.35rem;
+}
+
+.aur-sheet-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: 0.75rem;
+}
+
 :is(.aur-settings, #aur_sheet) .menu_button {
     box-sizing: border-box;
     min-width: 0;
@@ -149,6 +183,21 @@ body.aur-disabled .aur-btn,
     color: var(--aur-fg);
     white-space: normal;
     overflow-wrap: anywhere;
+}
+
+#aur_sheet .aur-voice-option[data-aur-selected="true"] {
+    border-color: var(--aur-p-accent, Highlight);
+}
+
+#aur_sheet .aur-chip {
+    border-radius: var(--aur-r-pill);
+    padding: 0.25rem 0.7rem;
+}
+
+#aur_sheet .aur-chip[data-aur-active="true"] {
+    border-color: var(--aur-p-accent, Highlight);
+    background: var(--aur-p-accent, Highlight);
+    color: var(--aur-p-on-accent, HighlightText);
 }
 
 #aur_sheet .aur-primary {
@@ -219,6 +268,10 @@ body.aur-disabled .aur-btn,
     margin-block: 0.3rem;
 }
 
+.aur-settings .aur-field[hidden] {
+    display: none;
+}
+
 .aur-field > span {
     flex: 1 1 0;
     min-width: 0;
@@ -240,13 +293,25 @@ body.aur-disabled .aur-btn,
     width: auto;
 }
 
+.aur-hint {
+    display: block;
+    margin: 0.2rem 0 0.4rem;
+    font-size: 0.85em;
+    color: var(--aur-p-muted, GrayText);
+    overflow-wrap: anywhere;
+}
+
+.aur-hint:empty {
+    display: none;
+}
+
 .aur-actions {
     display: flex;
     flex-wrap: wrap;
     gap: 0.35rem;
 }
 
-.aur-settings :is(input.text_pole, select, textarea) {
+:is(.aur-settings, #aur_sheet) :is(input.text_pole, select, textarea) {
     box-sizing: border-box;
     max-width: 100%;
     border: 1px solid var(--aur-line);
@@ -255,7 +320,7 @@ body.aur-disabled .aur-btn,
     color: var(--aur-fg);
 }
 
-.aur-settings :is(input, textarea)::placeholder {
+:is(.aur-settings, #aur_sheet) :is(input, textarea)::placeholder {
     color: var(--aur-p-muted);
     opacity: 1;
 }

@@ -2,12 +2,12 @@ import { createDiagnostics } from './diagnostics.js';
 import { installThemePalette } from './theme-palette.js';
 import { createAudio } from './src/audio.js';
 import { createChatControls } from './src/dom.js';
-import { isNewerVersion } from './src/lib.js';
+import { isNewerVersion, resolveModel } from './src/lib.js';
 import { mountSettings } from './src/settings-ui.js';
 import { createSheet } from './src/sheet.js';
 import { createState } from './src/state.js';
 
-const VERSION = '0.1.2';
+const VERSION = '0.2.0';
 const BASE_URL = new URL('.', import.meta.url);
 const FILES = [
     'manifest.json',
@@ -32,7 +32,17 @@ function init() {
     const audio = createAudio(state.settings);
     const toast = message => globalThis.toastr?.error(message, 'Auralis');
 
-    const sheet = createSheet({ state, audio, onError: (where, error) => diagnostics.reportError(where, error) });
+    let remoteVersion = '';
+    let versionCheckedAt = 0;
+    let versionToastShown = false;
+    let settings;
+
+    const sheet = createSheet({
+        state,
+        audio,
+        onError: (where, error) => diagnostics.reportError(where, error),
+        onSettingsChange: () => settings?.refreshControls(),
+    });
     const diagnostics = createDiagnostics({
         name: 'Auralis',
         version: VERSION,
@@ -47,15 +57,17 @@ function init() {
         overlay: () => sheet.overlay,
         frame: () => sheet.frame,
         state: () => {
-            const settings = state.settings();
+            const current = state.settings();
             return [
                 'active=' + !!state.bot()?.enabled,
-                'apiKeySet=' + !!settings.apiKey,
-                'voices=' + settings.voices.length,
-                'cache=' + settings.cacheAudio,
-                'quote=' + settings.showQuoteButtons,
-                'narration=' + settings.showNarrationButtons,
-                'selection=' + settings.showSelectionPopup,
+                'apiKeySet=' + !!current.apiKey,
+                'model=' + (resolveModel(current) || 'unset'),
+                'rate=' + current.playbackRate,
+                'voices=' + current.voices.length,
+                'cache=' + current.cacheAudio,
+                'quote=' + current.showQuoteButtons,
+                'narration=' + current.showNarrationButtons,
+                'selection=' + current.showSelectionPopup,
             ].join(' ');
         },
     });
@@ -68,11 +80,6 @@ function init() {
     } catch (error) {
         diagnostics.reportError('โหลดสีธีมไม่ได้', error);
     }
-
-    let remoteVersion = '';
-    let versionCheckedAt = 0;
-    let versionToastShown = false;
-    let settings;
 
     async function reloadLatest() {
         try {
