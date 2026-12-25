@@ -2,16 +2,210 @@ import { cleanText } from './lib.js';
 
 const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const MODEL = 'gemini-3.8-flash-tts';
+const PASSTHROUGH_MIMES = new Set([
+    'audio/mpeg',
+    'audio/mp3',
+    'audio/ogg',
+    'audio/webm',
+    'audio/mp4',
+    'audio/aac',
+    'audio/flac',
+    'audio/opus',
+]);
 
-export function decodeWav(data) {
-    if (typeof data !== 'string' || !data) throw new Error('API ไม่ได้ส่งเสียงกลับมา · ลองใหม่');
+function normalizeBase64(data) {
+    const compact = String(data).replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+    const pad = compact.length % 4;
+    return pad ? compact + '='.repeat(4 - pad) : compact;
+}
+
+function decodeBase64(data) {
+    if (typeof data !== 'string' || !data.trim()) {
+        throw new Error('API ไม่ได้ส่งเสียงกลับมา · ลองใหม่');
+    }
     let binary;
     try {
-        binary = atob(data);
+        binary = atob(normalizeBase64(data));
     } catch {
         throw new Error('อ่านข้อมูลเสียงจาก API ไม่สำเร็จ · ลองใหม่');
     }
-    return new Blob([Uint8Array.from(binary, character => character.charCodeAt(0))], { type: 'audio/wav' });
+    return Uint8Array.from(binary, character => character.charCodeAt(0));
+}
+
+function hasMagic(bytes, text, offset = 0) {
+    if (bytes.length < offset + text.length) return false;
+    for (let i = 0; i < text.length; i++) {
+        if (bytes[offset + i] !== text.charCodeAt(i)) return false;
+    }
+    return true;
+}
+
+function detectContainerMime(bytes) {
+    if (hasMagic(bytes, 'RIFF', 0) && hasMagic(bytes, 'WAVE', 8)) return 'audio/wav';
+    if (hasMagic(bytes, 'OggS', 0)) return 'audio/ogg';
+    if (hasMagic(bytes, 'fLaC', 0)) return 'audio/flac';
+    if (hasMagic(bytes, 'ID3', 0) || (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) {
+        return 'audio/mpeg';
+    }
+    if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+        return 'audio/webm';
+    }
+    if (hasMagic(bytes, 'ftyp', 4)) return 'audio/mp4';
+    return null;
+}
+
+function wrapPcmAsWav(pcm, mimeType = '') {
+    const rateMatch = String(mimeType).match(/(?:^|[;\s])rate=(\d+)/i);
+    const sampleRate = rateMatch ? Number.parseInt(rateMatch[1], 10) || 24000 : 24000;
+    const chanMatch = String(mimeType).match(/(?:^|[;\s])channels=(\d+)/i);
+    const channels = chanMatch ? Number.parseInt(chanMatch[1], 10) || 1 : 1;
+    const dataLength = pcm.byteLength;
+    const buffer = new ArrayBuffer(44 + dataLength);
+    const view = new DataView(buffer);
+    const write = (offset, text) => {
+        for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+    };
+    write(0, 'RIFF');
+    view.setUint32(4, 36 + dataLength, true);
+    write(8, 'WAVEfmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, channels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * channels * 2, true);
+    view.setUint16(32, channels * 2, true);
+    view.setUint16(34, 16, true);
+    write(36, 'data');
+    view.setUint32(40, dataLength, true);
+    new Uint8Array(buffer, 44).set(pcm);
+    return new Blob([buffer], { type: 'audio/wav' });
+}
+
+export function decodeAudio(payload) {
+    const data = typeof payload === 'string' ? payload : payload?.data;
+    const mimeType = typeof payload === 'string' ? '' : String(payload?.mimeType ?? payload?.mime_type ?? '');
+    const bytes = decodeBase64(data);
+    const detected = detectContainerMime(bytes);
+    if (detected) return new Blob([bytes], { type: detected });
+    const baseMime = mimeType.split(';')[0].trim().toLowerCase();
+    if (PASSTHROUGH_MIMES.has(baseMime)) return new Blob([bytes], { type: baseMime });
+    return wrapPcmAsWav(bytes, mimeType);
+}
+
+export function decodeWav(data) {
+    return decodeAudio(data);
+}
+
+function readAudioNode(node, assumeAudio = false) {
+    if (!node || typeof node !== 'object') return null;
+    if (node.inline_data) {
+        const inline = readAudioNode(node.inline_data, assumeAudio);
+        if (inline) return inline;
+    }
+    if (node.inlineData) {
+        const inline = readAudioNode(node.inlineData, assumeAudio);
+        if (inline) return inline;
+    }
+    if (node.audio && typeof node.audio === 'object') {
+        const nested = readAudioNode(node.audio, true);
+        if (nested) return nested;
+    }
+    const mimeType = String(node.mime_type ?? node.mimeType ?? node.audio_mime_type ?? '').trim();
+    const raw = typeof node.data === 'string'
+        ? node.data
+        : typeof node.audio === 'string'
+            ? node.audio
+            : typeof node.audio_data === 'string'
+                ? node.audio_data
+                : '';
+    const isAudio = assumeAudio
+        || node.type === 'audio'
+        || /^audio\//i.test(mimeType)
+        || typeof node.audio === 'string'
+        || typeof node.audio_data === 'string';
+    if (isAudio && raw.trim()) return { data: raw.trim(), mimeType };
+    return null;
+}
+
+function scanForAudio(node, depth = 0, seen = new WeakSet()) {
+    if (!node || typeof node !== 'object' || depth > 6 || seen.has(node)) return null;
+    seen.add(node);
+    if (Array.isArray(node)) {
+        for (const item of node) {
+            const found = scanForAudio(item, depth + 1, seen);
+            if (found) return found;
+        }
+        return null;
+    }
+    const direct = readAudioNode(node, false);
+    if (direct) return direct;
+    for (const [key, value] of Object.entries(node)) {
+        if (!value || typeof value !== 'object') continue;
+        if (key === 'output_audio' || key === 'audio') {
+            const found = readAudioNode(value, true);
+            if (found) return found;
+        }
+        const nested = scanForAudio(value, depth + 1, seen);
+        if (nested) return nested;
+    }
+    return null;
+}
+
+export function extractAudioPayload(result) {
+    if (!result || typeof result !== 'object') return null;
+
+    if (result.output_audio) {
+        const direct = readAudioNode(result.output_audio, true);
+        if (direct) return direct;
+    }
+
+    if (Array.isArray(result.outputs)) {
+        for (const item of result.outputs) {
+            const direct = readAudioNode(item, false);
+            if (direct) return direct;
+            for (const list of [item?.content, item?.parts]) {
+                if (!Array.isArray(list)) continue;
+                for (const part of list) {
+                    const found = readAudioNode(part, false);
+                    if (found) return found;
+                }
+            }
+        }
+    }
+
+    if (Array.isArray(result.candidates)) {
+        for (const candidate of result.candidates) {
+            const parts = candidate?.content?.parts;
+            if (!Array.isArray(parts)) continue;
+            for (const part of parts) {
+                const found = readAudioNode(part, false);
+                if (found) return found;
+            }
+        }
+    }
+
+    return scanForAudio(result);
+}
+
+export function summarizeAudioResponse(result) {
+    if (!result || typeof result !== 'object') return '';
+    const parts = [];
+    if (typeof result.status === 'string' && result.status) parts.push('status=' + result.status);
+    const keys = Object.keys(result).slice(0, 8);
+    if (keys.length) parts.push('keys=' + keys.join(','));
+    if (Array.isArray(result.outputs)) {
+        const items = result.outputs.slice(0, 4).map(item => {
+            if (!item || typeof item !== 'object') return typeof item;
+            const label = item.type ? String(item.type) : Object.keys(item).slice(0, 4).join('+');
+            const mime = item.mime_type ?? item.mimeType;
+            return mime ? label + '(' + mime + ')' : label;
+        });
+        parts.push('outputs=[' + items.join(',') + ']');
+    }
+    if (typeof result.error?.message === 'string' && result.error.message.trim()) {
+        parts.push('error=' + result.error.message.replace(/\s+/g, ' ').trim().slice(0, 80));
+    }
+    return parts.join('; ').slice(0, 180);
 }
 
 function httpError(status) {
@@ -63,5 +257,11 @@ export async function synthesize({ apiKey, text, voiceId, style, signal }) {
     } catch {
         throw new Error('อ่านคำตอบจาก API ไม่สำเร็จ · ลองใหม่');
     }
-    return decodeWav(result?.output_audio?.data);
+    const audioPayload = extractAudioPayload(result);
+    if (!audioPayload) {
+        const summary = summarizeAudioResponse(result);
+        console.warn('[Auralis] Unexpected audio response', summary);
+        throw new Error('API ไม่ได้ส่งเสียงกลับมา' + (summary ? ' (' + summary + ')' : '') + ' · ลองใหม่');
+    }
+    return decodeAudio(audioPayload);
 }
