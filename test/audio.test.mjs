@@ -362,6 +362,92 @@ test('skipNext while export awaits a clip in response.json() keeps the shared fe
     assert.equal(fetchCalls.length, 2);
 });
 
+test('stop after queue ends aborts pending export fetches and prevents late cache insertion', async t => {
+    const sampleAudio = Buffer.from([0x10, 0x00, 0x20, 0x00]).toString('base64');
+    let resolveSeg0;
+    const { player, fetchCalls } = createAudioHarness(t, {
+        fetchImpl: (entry, callIndex) => new Promise((resolve, reject) => {
+            const payload = {
+                ok: true,
+                status: 200,
+                async json() {
+                    return { outputs: [{ type: 'audio', data: sampleAudio, mime_type: 'audio/L16;codec=pcm;rate=24000' }] };
+                },
+            };
+            if (callIndex === 0) {
+                resolveSeg0 = () => resolve(payload);
+                entry.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+                return;
+            }
+            resolve(payload);
+        }),
+    });
+    const settings = {
+        apiKey: 'secret-key',
+        model: DEFAULT_MODEL,
+        customModel: '',
+        playbackRate: 1,
+        cacheAudio: true,
+    };
+    const audio = createAudio(() => settings);
+    const segments = [
+        { kind: 'narr', text: 'ท่อนแรกที่ค้าง', speaker: 'Narrator', voice: { voiceId: 'Charon', style: '' } },
+        { kind: 'quote', text: 'ท่อนสุดท้าย', speaker: 'มีนา', voice: { voiceId: 'Kore', style: '' } },
+    ];
+
+    audio.playQueue(segments, { target: {}, onError: error => { throw error; } });
+    const exportController = new AbortController();
+    const exportPromise = audio.getQueueBlobs(segments, { signal: exportController.signal });
+    await new Promise(resolve => setTimeout(resolve, 5));
+
+    // Skip to last segment while export awaits segment 0, then let playback finish naturally.
+    assert.equal(audio.skipNext(), true);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    player.emitEnded();
+    assert.equal(audio.isQueueActive(), false);
+    assert.equal(fetchCalls[0].signal.aborted, false);
+
+    // Pressing Stop after queue ended must abort segment 0's in-flight request immediately.
+    audio.stop();
+    exportController.abort();
+    assert.equal(fetchCalls[0].signal.aborted, true);
+    await assert.rejects(exportPromise, error => error.name === 'AbortError');
+
+    // Even if a late resolution fires, segment 0 must never enter cache.
+    resolveSeg0?.();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(audio.cachedBlob(segments[0]), undefined);
+});
+
+test('ended queue without active export does not retain blobs when cacheAudio is off', async t => {
+    const { player, fetchCalls } = createAudioHarness(t);
+    const settings = {
+        apiKey: 'secret-key',
+        model: DEFAULT_MODEL,
+        customModel: '',
+        playbackRate: 1,
+        cacheAudio: false,
+    };
+    const audio = createAudio(() => settings);
+    const segments = [
+        { kind: 'narr', text: 'หนึ่ง', speaker: 'Narrator', voice: { voiceId: 'Charon', style: '' } },
+        { kind: 'quote', text: 'สอง', speaker: 'มีนา', voice: { voiceId: 'Kore', style: '' } },
+    ];
+
+    audio.playQueue(segments, { target: {}, onError: error => { throw error; } });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    player.emitEnded();
+    await new Promise(resolve => setTimeout(resolve, 15));
+    player.emitEnded();
+    assert.equal(audio.isQueueActive(), false);
+    assert.equal(fetchCalls.length, 2);
+
+    // No export was active when queue finished -> blobs were released, so calling getQueueBlobs fetches fresh.
+    const { blobs } = await audio.getQueueBlobs(segments);
+    assert.equal(blobs.length, 2);
+    assert.equal(fetchCalls.length, 4);
+});
+
 test('getQueueBlobs keeps access to already-played blobs when queue ends mid-export with cacheAudio off', async t => {
     const sampleAudio = Buffer.from([0x10, 0x00, 0x20, 0x00]).toString('base64');
     let resolveExportSeg0;

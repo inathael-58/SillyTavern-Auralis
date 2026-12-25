@@ -210,10 +210,34 @@ function makeWavBlob(pcmBytes, sampleRate = 24000) {
 function createDomHarness(t) {
     const originalDocument = globalThis.document;
     const originalWindow = globalThis.window;
+    const originalResizeObserver = globalThis.ResizeObserver;
     const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     const shared = [];
+    const observers = [];
     let isActive = false;
+    let sendFormRect = { top: 680, bottom: 740, height: 60 };
+    const sendForm = { getBoundingClientRect: () => sendFormRect };
     const body = createElement('body');
+
+    globalThis.ResizeObserver = class MockResizeObserver {
+        constructor(callback) {
+            this.callback = callback;
+            this.targets = new Set();
+            observers.push(this);
+        }
+
+        observe(target) {
+            this.targets.add(target);
+        }
+
+        disconnect() {
+            this.targets.clear();
+        }
+
+        trigger() {
+            if (this.targets.size) this.callback();
+        }
+    };
 
     globalThis.document = {
         createElement,
@@ -221,9 +245,7 @@ function createDomHarness(t) {
         body,
         addEventListener() {},
         querySelector(selector) {
-            if (selector === '#send_form') {
-                return { getBoundingClientRect: () => ({ top: 680, bottom: 740, height: 60 }) };
-            }
+            if (selector === '#send_form') return sendForm;
             return body.querySelector(selector);
         },
         querySelectorAll(selector) {
@@ -255,6 +277,7 @@ function createDomHarness(t) {
     t.after(() => {
         globalThis.document = originalDocument;
         globalThis.window = originalWindow;
+        globalThis.ResizeObserver = originalResizeObserver;
         if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
         else delete globalThis.navigator;
     });
@@ -262,6 +285,9 @@ function createDomHarness(t) {
     return {
         body,
         shared,
+        sendForm,
+        observers,
+        setSendFormRect: rect => { sendFormRect = rect; },
         setUserActivation: value => { isActive = value; },
     };
 }
@@ -320,6 +346,29 @@ test('mini-player positions above #send_form, stitches WAV export, and retains s
     const bytes = new Uint8Array(await shared[0].files[0].arrayBuffer());
     assert.equal(String.fromCharCode(...bytes.slice(0, 4)), 'RIFF');
     assert.equal(String.fromCharCode(...bytes.slice(8, 12)), 'WAVE');
+});
+
+test('mini-player repositions via ResizeObserver when #send_form grows and disconnects on hide', t => {
+    const { sendForm, observers, setSendFormRect } = createDomHarness(t);
+    const settings = { apiKey: 'key', model: DEFAULT_MODEL, customModel: '' };
+    const segments = [
+        { kind: 'narr', text: 'หนึ่ง', speaker: 'Narrator', voice: { voiceId: 'Charon', style: '' } },
+    ];
+    const audio = { skipNext() {}, stop() {}, getQueueBlobs: async () => ({ blobs: [] }) };
+
+    const player = createMiniPlayer({ state: { settings: () => settings }, audio });
+    player.show({ segments, speaker: 'Narrator' });
+    assert.equal(player.element.style.bottom, 'max(68px, env(safe-area-inset-bottom))');
+    assert.equal(observers.length, 1);
+    assert.equal(observers[0].targets.has(sendForm), true);
+
+    // #send_form grows from 60px to 140px with unchanged viewport height.
+    setSendFormRect({ top: 600, bottom: 740, height: 140 });
+    observers[0].trigger();
+    assert.equal(player.element.style.bottom, 'max(148px, env(safe-area-inset-bottom))');
+
+    player.hide();
+    assert.equal(observers[0].targets.size, 0);
 });
 
 test('mini-player export discards stitched output if model changes mid-flight or during blob.arrayBuffer()', async t => {

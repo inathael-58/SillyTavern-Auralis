@@ -121,11 +121,33 @@ export function createMiniPlayer({ state, audio }) {
     let awaitingShare = false;
     let finished = false;
     let positionFrame;
+    let sendFormObserver;
+    let observedSendForm = null;
+
+    function disconnectSendFormObserver() {
+        sendFormObserver?.disconnect();
+        observedSendForm = null;
+    }
+
+    function observeSendForm(sendForm) {
+        if (bar.hidden) {
+            disconnectSendFormObserver();
+            return;
+        }
+        const target = sendForm ?? null;
+        if (target === observedSendForm) return;
+        disconnectSendFormObserver();
+        if (!target || typeof globalThis.ResizeObserver !== 'function') return;
+        sendFormObserver ??= new globalThis.ResizeObserver(() => schedulePosition());
+        sendFormObserver.observe(target);
+        observedSendForm = target;
+    }
 
     function position() {
         positionFrame = undefined;
         if (bar.hidden) return;
         const sendForm = document.querySelector?.('#send_form');
+        observeSendForm(sendForm);
         const rect = sendForm?.getBoundingClientRect?.();
         const viewportHeight = globalThis.window?.visualViewport?.height ?? globalThis.window?.innerHeight ?? 0;
         let bottomOffset = 8;
@@ -168,6 +190,7 @@ export function createMiniPlayer({ state, audio }) {
         exportBtn.disabled = false;
         status.textContent = '';
         bar.hidden = true;
+        disconnectSendFormObserver();
     }
 
     function setProgress({ index = 0, total = 0, speaker = '', status: stateName = 'playing' }) {
@@ -276,7 +299,7 @@ export function createMiniPlayer({ state, audio }) {
                 if (finished) hide();
             }
         } catch (error) {
-            if (!request.signal.aborted) status.textContent = error.message;
+            if (!request.signal.aborted && error?.name !== 'AbortError') status.textContent = error.message;
         } finally {
             if (exportRequest === request) {
                 exportRequest = undefined;
