@@ -1,3 +1,17 @@
+export const DEFAULT_MODEL = 'gemini-3.8-flash-tts';
+export const CUSTOM_MODEL_VALUE = '__custom__';
+
+export const TTS_MODELS = Object.freeze([
+    Object.freeze({ value: 'gemini-3.8-flash-tts', label: '3.8 Flash TTS' }),
+    Object.freeze({ value: 'gemini-3.8-flash-lite-tts', label: '3.8 Flash Lite' }),
+    Object.freeze({ value: 'gemini-2.5-flash-preview-tts', label: '2.5 Flash TTS' }),
+    Object.freeze({ value: 'gemini-2.5-pro-preview-tts', label: '2.5 Pro TTS' }),
+    Object.freeze({ value: CUSTOM_MODEL_VALUE, label: 'กำหนดเอง' }),
+]);
+
+export const PLAYBACK_RATES = Object.freeze([0.85, 1, 1.15, 1.25]);
+export const STYLE_PRESETS = Object.freeze(['กระซิบ', 'นุ่มนวล', 'เข้มขรึม', 'เศร้า', 'ตื่นเต้น']);
+
 export function cleanText(text) {
     return String(text ?? '')
         .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
@@ -7,6 +21,27 @@ export function cleanText(text) {
         .replace(/[*_\x60]/g, '')
         .replace(/\s+/g, ' ')
         .trim();
+}
+
+export function resolveModel(settings) {
+    const selected = typeof settings?.model === 'string' ? settings.model.trim() : '';
+    if (selected === CUSTOM_MODEL_VALUE) {
+        return typeof settings?.customModel === 'string' ? settings.customModel.trim() : '';
+    }
+    return selected || DEFAULT_MODEL;
+}
+
+export function isGemini25Model(model) {
+    return /^gemini-2\.5-/i.test(String(model ?? '').trim());
+}
+
+export function isVoiceDesignId(voiceId) {
+    return /^voice_/i.test(String(voiceId ?? '').trim());
+}
+
+export function normalizePlaybackRate(rate) {
+    const value = Number(rate);
+    return PLAYBACK_RATES.includes(value) ? value : 1;
 }
 
 export function resolveSpeaker({ explicit, preceding, author, narration = false, bot, voices }) {
@@ -29,8 +64,11 @@ export function resolveSpeaker({ explicit, preceding, author, narration = false,
     return { speaker, voice: mapped ?? findVoice(bot.characterVoice) ?? voices[0] };
 }
 
-export function buildCacheKey(voiceId, style, cleanedText) {
-    return [voiceId, style ?? '', cleanedText].join('::');
+export function buildCacheKey(first, second, third, fourth) {
+    if (arguments.length === 3) {
+        return [first, second ?? '', third].join('::');
+    }
+    return [first || DEFAULT_MODEL, second, third ?? '', fourth].join('::');
 }
 
 export function wavFilename(speaker, date = new Date()) {

@@ -1,5 +1,10 @@
+import { DEFAULT_MODEL, normalizePlaybackRate } from './lib.js';
+
 const DEFAULTS = {
     apiKey: '',
+    model: DEFAULT_MODEL,
+    customModel: '',
+    playbackRate: 1,
     showQuoteButtons: true,
     showNarrationButtons: true,
     showSelectionPopup: true,
@@ -13,6 +18,9 @@ export function createState(getContext) {
         const extensions = context.extensionSettings ?? context.extension_settings ?? (context.extensionSettings = {});
         const data = extensions.auralis ??= {};
         for (const [name, value] of Object.entries(DEFAULTS)) data[name] ??= value;
+        if (typeof data.model !== 'string' || !data.model.trim()) data.model = DEFAULT_MODEL;
+        if (typeof data.customModel !== 'string') data.customModel = '';
+        data.playbackRate = normalizePlaybackRate(data.playbackRate);
         if (!Array.isArray(data.voices)) data.voices = [];
         data.bots ??= {};
         return data;

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { isNewerVersion } from '../src/lib.js';
+import { TTS_MODELS, isNewerVersion } from '../src/lib.js';
 
 test('manifest.json version matches VERSION in index.js and all reload FILES exist', () => {
     const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
@@ -28,11 +28,17 @@ test('manifest.json version matches VERSION in index.js and all reload FILES exi
     }
 });
 
+test('model selector option labels stay within 20 chars for iPhone WebKit', () => {
+    for (const option of TTS_MODELS) {
+        assert.ok(Array.from(option.label).length <= 20, 'Option label too long: ' + option.label);
+    }
+});
+
 test('isNewerVersion compares semver strings accurately', () => {
-    assert.equal(isNewerVersion('0.1.2', '0.1.1'), true);
+    assert.equal(isNewerVersion('0.2.0', '0.1.2'), true);
     assert.equal(isNewerVersion('0.10.0', '0.2.9'), true);
     assert.equal(isNewerVersion('v0.2.0', '0.1.9'), true);
-    assert.equal(isNewerVersion('0.1.2', '0.1.2'), false);
-    assert.equal(isNewerVersion('0.1.1', '0.1.2'), false);
-    assert.equal(isNewerVersion('', '0.1.2'), false);
+    assert.equal(isNewerVersion('0.2.0', '0.2.0'), false);
+    assert.equal(isNewerVersion('0.1.2', '0.2.0'), false);
+    assert.equal(isNewerVersion('', '0.2.0'), false);
 });

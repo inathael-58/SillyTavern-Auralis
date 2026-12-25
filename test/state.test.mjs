@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { DEFAULT_MODEL } from '../src/lib.js';
 import { createState } from '../src/state.js';
 
 function createTestState(context) {
@@ -31,7 +32,7 @@ test('falls back to extension_settings when extensionSettings is absent', () => 
     assert.equal(context.extensionSettings, undefined);
 });
 
-test('hydrates voices, bots, and toggles in an empty extensionSettings container', () => {
+test('hydrates model, playbackRate, voices, bots, and toggles in an empty extensionSettings container', () => {
     const extensionSettings = {};
     const state = createTestState({ extensionSettings });
 
@@ -40,6 +41,9 @@ test('hydrates voices, bots, and toggles in an empty extensionSettings container
     assert.equal(extensionSettings.auralis, data);
     assert.deepEqual(data, {
         apiKey: '',
+        model: DEFAULT_MODEL,
+        customModel: '',
+        playbackRate: 1,
         showQuoteButtons: true,
         showNarrationButtons: true,
         showSelectionPopup: true,
@@ -48,6 +52,19 @@ test('hydrates voices, bots, and toggles in an empty extensionSettings container
         voices: [],
         bots: {},
     });
+});
+
+test('normalizes invalid model and playbackRate values on hydration', () => {
+    const extensionSettings = {
+        auralis: { model: '   ', customModel: 123, playbackRate: 9 },
+    };
+    const state = createTestState({ extensionSettings });
+
+    const data = state.settings();
+
+    assert.equal(data.model, DEFAULT_MODEL);
+    assert.equal(data.customModel, '');
+    assert.equal(data.playbackRate, 1);
 });
 
 test('creates extensionSettings and can save when the host has no save callback', () => {

@@ -1,5 +1,5 @@
 import { synthesize } from './api.js';
-import { buildCacheKey, cleanText, wavFilename } from './lib.js';
+import { buildCacheKey, cleanText, normalizePlaybackRate, resolveModel, wavFilename } from './lib.js';
 
 const CACHE_LIMIT = 40;
 
@@ -33,13 +33,19 @@ export function createAudio(settings) {
     const cache = new Map();
     let active;
 
-    function clipKey(clip) {
-        return buildCacheKey(clip.voice.voiceId, clip.voice.style, cleanText(clip.text));
+    function applyPlaybackRate(rate = settings().playbackRate) {
+        const normalized = normalizePlaybackRate(rate);
+        player.defaultPlaybackRate = normalized;
+        player.playbackRate = normalized;
     }
 
-    function cached(clip) {
+    function clipKey(clip, model = resolveModel(settings())) {
+        return buildCacheKey(model, clip.voice.voiceId, clip.voice.style, cleanText(clip.text));
+    }
+
+    function cached(clip, model = resolveModel(settings())) {
         if (!settings().cacheAudio) return undefined;
-        const key = clipKey(clip);
+        const key = clipKey(clip, model);
         const entry = cache.get(key);
         if (entry) {
             cache.delete(key);
@@ -59,16 +65,25 @@ export function createAudio(settings) {
     }
 
     async function fetchClip(clip, signal) {
-        const apiKey = settings().apiKey;
+        const current = settings();
+        const apiKey = current.apiKey;
+        const model = resolveModel(current);
         const blob = await synthesize({
-            apiKey, text: clip.text, voiceId: clip.voice.voiceId, style: clip.voice.style, signal,
+            apiKey,
+            model,
+            text: clip.text,
+            voiceId: clip.voice.voiceId,
+            style: clip.voice.style,
+            signal,
         });
-        if (signal?.aborted || !settings().cacheAudio || settings().apiKey !== apiKey) return { blob };
+        if (signal?.aborted || !settings().cacheAudio || settings().apiKey !== apiKey || resolveModel(settings()) !== model) {
+            return { blob };
+        }
         // A simultaneous export or playback can populate the same cache entry.
-        const existing = cached(clip);
+        const existing = cached(clip, model);
         if (existing) return existing;
         const entry = { blob, url: URL.createObjectURL(blob) };
-        cache.set(clipKey(clip), entry);
+        cache.set(clipKey(clip, model), entry);
         if (cache.size > CACHE_LIMIT) {
             const oldest = cache.keys().next().value;
             const evicted = cache.get(oldest);
@@ -102,9 +117,14 @@ export function createAudio(settings) {
         run.revokeOnStop = !entry.url;
         run.entry = entry.url ? entry : { ...entry, url: URL.createObjectURL(entry.blob) };
         player.loop = false;
+        applyPlaybackRate();
         player.src = run.entry.url;
+        applyPlaybackRate();
         player.play().then(() => {
-            if (active === run) run.setStatus('playing');
+            if (active === run) {
+                applyPlaybackRate();
+                run.setStatus('playing');
+            }
         }).catch(() => fail(run, new Error('เล่นเสียงไม่ได้ · แตะเพื่อลองใหม่')));
     }
 
@@ -143,7 +163,14 @@ export function createAudio(settings) {
         return (cached(clip) ?? await fetchClip(clip, signal)).blob;
     }
 
-    return { play, stop, clearCache, getBlob, cachedBlob: clip => cached(clip)?.blob };
+    return {
+        play,
+        stop,
+        clearCache,
+        getBlob,
+        setPlaybackRate: applyPlaybackRate,
+        cachedBlob: clip => cached(clip)?.blob,
+    };
 }
 
 export async function exportWav(blob, speaker) {

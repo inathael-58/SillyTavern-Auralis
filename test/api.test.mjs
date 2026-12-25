@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeAudio, decodeWav, extractAudioPayload, summarizeAudioResponse } from '../src/api.js';
+import { buildTtsRequest, decodeAudio, decodeWav, extractAudioPayload, summarizeAudioResponse } from '../src/api.js';
 
 function encodeBase64(bytes) {
     return Buffer.from(bytes).toString('base64');
@@ -27,6 +27,79 @@ function makeRiffWav(pcmBytes = [1, 2, 3, 4]) {
     new Uint8Array(buffer, 44).set(pcmBytes);
     return new Uint8Array(buffer);
 }
+
+test('buildTtsRequest routes Gemini 3.8 models to Interactions API with speech_metadata style', () => {
+    const req = buildTtsRequest({
+        apiKey: 'secret-key',
+        model: 'gemini-3.8-flash-lite-tts',
+        text: '**สวัสดี**',
+        voiceId: 'voice_abc123',
+        style: 'กระซิบ',
+    });
+    assert.equal(req.url.origin + req.url.pathname, 'https://generativelanguage.googleapis.com/v1beta/interactions');
+    assert.equal(req.url.searchParams.get('key'), 'secret-key');
+    assert.deepEqual(req.body, {
+        model: 'gemini-3.8-flash-lite-tts',
+        input: [{
+            type: 'user_input',
+            content: [{
+                type: 'text',
+                text: 'สวัสดี',
+                annotations: [{ type: 'speech_metadata', style: 'กระซิบ' }],
+            }],
+        }],
+        response_format: { type: 'audio' },
+        generation_config: { speech_config: [{ voice: 'voice_abc123' }] },
+    });
+
+    const noStyle = buildTtsRequest({
+        apiKey: 'secret-key',
+        text: 'สวัสดี',
+        voiceId: 'Charon',
+        style: '   ',
+    });
+    assert.equal(noStyle.model, 'gemini-3.8-flash-tts');
+    assert.equal(noStyle.body.input[0].content[0].annotations, undefined);
+});
+
+test('buildTtsRequest routes Gemini 2.5 models to generateContent and rejects voice design IDs', () => {
+    const req = buildTtsRequest({
+        apiKey: 'secret-key',
+        model: 'gemini-2.5-flash-preview-tts',
+        text: 'สวัสดีครับ',
+        voiceId: 'Charon',
+        style: 'นุ่มนวล',
+    });
+    assert.equal(
+        req.url.origin + req.url.pathname,
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent',
+    );
+    assert.deepEqual(req.body, {
+        contents: [{ parts: [{ text: 'นุ่มนวล: สวัสดีครับ' }] }],
+        generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+                voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: 'Charon' },
+                },
+            },
+        },
+    });
+
+    assert.throws(() => buildTtsRequest({
+        apiKey: 'secret-key',
+        model: 'gemini-2.5-pro-preview-tts',
+        text: 'สวัสดี',
+        voiceId: 'voice_n2maxtvum207',
+    }), /รุ่น 2\.5 ไม่รองรับ Voice Design ID/);
+
+    assert.throws(() => buildTtsRequest({
+        apiKey: 'secret-key',
+        model: '',
+        text: 'สวัสดี',
+        voiceId: 'Charon',
+    }), /ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ/);
+});
 
 test('extractAudioPayload reads Interactions API outputs, nested content, output_audio, and candidates', () => {
     const b64 = encodeBase64([10, 20, 30, 40]);
