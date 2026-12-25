@@ -66,9 +66,9 @@ export function resolveSpeaker({ explicit, preceding, author, narration = false,
 
 export function buildCacheKey(first, second, third, fourth) {
     if (arguments.length === 3) {
-        return [first, second ?? '', third].join('::');
+        return JSON.stringify([first ?? '', second ?? '', third ?? '']);
     }
-    return [first ?? '', second, third ?? '', fourth].join('::');
+    return JSON.stringify([first ?? '', second ?? '', third ?? '', fourth ?? '']);
 }
 
 export function wavFilename(speaker, date = new Date()) {

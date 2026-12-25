@@ -92,6 +92,27 @@ test('empty custom model bypasses default-model cache and reports missing model 
     assert.match(errors[0], /ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ/);
 });
 
+test('cache keeps clips distinct when style and text contain delimiter characters', async t => {
+    const { fetchCalls } = createAudioHarness(t);
+    const settings = {
+        apiKey: 'secret-key',
+        model: DEFAULT_MODEL,
+        customModel: '',
+        playbackRate: 1,
+        cacheAudio: true,
+    };
+    const audio = createAudio(() => settings);
+    const first = { text: 'สวัสดี', voice: { voiceId: 'Charon', style: 'นุ่มนวล::ช้า' } };
+    const second = { text: 'ช้า::สวัสดี', voice: { voiceId: 'Charon', style: 'นุ่มนวล' } };
+
+    await audio.getBlob(first);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(audio.cachedBlob(second), undefined);
+
+    await audio.getBlob(second);
+    assert.equal(fetchCalls.length, 2);
+});
+
 test('re-clicking the same preview button replays immediately when style changes, and stops when unchanged', async t => {
     const { fetchCalls } = createAudioHarness(t);
     const settings = {

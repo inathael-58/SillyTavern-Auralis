@@ -1,6 +1,13 @@
 import { exportWav } from './audio.js';
 import { button, setButtonStatus } from './dom.js';
-import { PLAYBACK_RATES, STYLE_PRESETS, normalizePlaybackRate } from './lib.js';
+import {
+    PLAYBACK_RATES,
+    STYLE_PRESETS,
+    buildCacheKey,
+    cleanText,
+    normalizePlaybackRate,
+    resolveModel,
+} from './lib.js';
 
 export function createSheet({ state, audio, onError, onSettingsChange }) {
     const overlay = document.createElement('div');
@@ -198,15 +205,20 @@ export function createSheet({ state, audio, onError, onSettingsChange }) {
             download.disabled = true;
             status.textContent = '';
             try {
-                let blob = prepared ?? audio.cachedBlob(selected);
+                const model = resolveModel(state.settings());
+                const key = model
+                    ? buildCacheKey(model, selected.voice.voiceId, selected.voice.style, cleanText(selected.text))
+                    : '';
+                if (!model || prepared?.key !== key) prepared = undefined;
+                let blob = prepared?.blob ?? audio.cachedBlob(selected);
                 if (!blob) {
-                    status.textContent = 'กำลังเตรียมไฟล์เสียง...';
+                    if (model) status.textContent = 'กำลังเตรียมไฟล์เสียง...';
                     blob = await audio.getBlob(selected, request.signal);
                 }
                 if (request.signal.aborted) return;
-                prepared = blob;
+                prepared = { key, blob };
                 status.textContent = '';
-                if (!await exportWav(prepared, clip.speaker) && !request.signal.aborted) {
+                if (!await exportWav(prepared.blob, clip.speaker) && !request.signal.aborted) {
                     status.textContent = 'ไฟล์พร้อมแล้ว · แตะส่งออกอีกครั้งเพื่อเปิดเมนูแชร์';
                 }
             } catch (error) {

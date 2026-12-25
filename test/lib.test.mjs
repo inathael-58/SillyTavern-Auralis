@@ -45,16 +45,23 @@ test('uses the narrator voice for narration regardless of author or nearby names
     assert.equal(resolve({ narration: true, bot: { ...bot, narratorVoice: '' } }).voice, voices[0]);
 });
 
-test('includes model, voice, style, and cleaned text in the cache key with 3-arg fallback', () => {
+test('includes model, voice, style, and cleaned text in collision-safe cache keys', () => {
     assert.equal(
         buildCacheKey('gemini-3.8-flash-lite-tts', 'Charon', 'calm', 'สวัสดี'),
-        'gemini-3.8-flash-lite-tts::Charon::calm::สวัสดี',
+        JSON.stringify(['gemini-3.8-flash-lite-tts', 'Charon', 'calm', 'สวัสดี']),
     );
     assert.equal(
         buildCacheKey('', 'voice_123', undefined, 'สวัสดี'),
-        '::voice_123::::สวัสดี',
+        JSON.stringify(['', 'voice_123', '', 'สวัสดี']),
     );
-    assert.equal(buildCacheKey('Charon', 'calm', 'สวัสดี'), 'Charon::calm::สวัสดี');
+    assert.equal(
+        buildCacheKey('Charon', 'calm', 'สวัสดี'),
+        JSON.stringify(['Charon', 'calm', 'สวัสดี']),
+    );
+    assert.notEqual(
+        buildCacheKey(DEFAULT_MODEL, 'Charon', 'นุ่มนวล::ช้า', 'สวัสดี'),
+        buildCacheKey(DEFAULT_MODEL, 'Charon', 'นุ่มนวล', 'ช้า::สวัสดี'),
+    );
 });
 
 test('resolves models, detects Gemini 2.5 and voice design IDs, and normalizes playback rates', () => {
