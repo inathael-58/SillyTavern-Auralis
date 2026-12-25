@@ -1,0 +1,55 @@
+const DEFAULTS = {
+    apiKey: '',
+    showQuoteButtons: true,
+    showNarrationButtons: true,
+    showSelectionPopup: true,
+    cacheAudio: true,
+    defaultEnabledForNewBots: false,
+};
+
+export function createState(getContext) {
+    function settings() {
+        const extensions = getContext().extension_settings;
+        const data = extensions.auralis ??= {};
+        for (const [name, value] of Object.entries(DEFAULTS)) data[name] ??= value;
+        if (!Array.isArray(data.voices)) data.voices = [];
+        data.bots ??= {};
+        return data;
+    }
+
+    function currentBot() {
+        const context = getContext();
+        if (!context.getCurrentChatId?.()) return null;
+        if (context.groupId) return 'group:' + context.groupId;
+        const character = context.characters?.[context.characterId];
+        if (character) return 'character:' + (character.avatar || context.characterId);
+        return null;
+    }
+
+    function bot(key = currentBot()) {
+        if (!key) return null;
+        const data = settings();
+        const entry = data.bots[key];
+        return {
+            enabled: entry?.enabled ?? data.defaultEnabledForNewBots,
+            narratorVoice: entry?.narratorVoice ?? '',
+            characterVoice: entry?.characterVoice ?? '',
+            voiceMap: { ...entry?.voiceMap },
+        };
+    }
+
+    function updateBot(key, change) {
+        const entry = bot(key);
+        if (!entry || change(entry) === false) return false;
+        const { bots } = settings();
+        bots[key] = { ...bots[key], ...entry };
+        save();
+        return true;
+    }
+
+    function save() {
+        getContext().saveSettingsDebounced();
+    }
+
+    return { settings, currentBot, bot, updateBot, save };
+}
