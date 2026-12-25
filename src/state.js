@@ -9,7 +9,8 @@ const DEFAULTS = {
 
 export function createState(getContext) {
     function settings() {
-        const extensions = getContext().extension_settings;
+        const context = getContext();
+        const extensions = context.extensionSettings ?? context.extension_settings ?? (context.extensionSettings = {});
         const data = extensions.auralis ??= {};
         for (const [name, value] of Object.entries(DEFAULTS)) data[name] ??= value;
         if (!Array.isArray(data.voices)) data.voices = [];
@@ -48,7 +49,7 @@ export function createState(getContext) {
     }
 
     function save() {
-        getContext().saveSettingsDebounced();
+        getContext().saveSettingsDebounced?.();
     }
 
     return { settings, currentBot, bot, updateBot, save };
