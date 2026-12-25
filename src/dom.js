@@ -3,6 +3,7 @@ import {
     cleanText,
     extractMessageSegments,
     extractQuotePreceding,
+    extractQuoteSpeaker,
     resolveModel,
     resolveSpeaker,
     stitchWavBuffers,
@@ -229,6 +230,22 @@ export function createMiniPlayer({ state, audio }) {
             const key = sessionExportKey(activeSession, model, apiKey);
             if (prepared?.key !== key) prepared = undefined;
 
+            const connectionUnchanged = () => {
+                const latest = state.settings();
+                const currentModel = resolveModel(latest);
+                if (currentModel !== model) {
+                    status.textContent = currentModel
+                        ? 'เปลี่ยนโมเดลแล้ว · แตะส่งออกอีกครั้ง'
+                        : 'ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ';
+                    return false;
+                }
+                if (latest.apiKey !== apiKey) {
+                    status.textContent = 'เปลี่ยน API Key แล้ว · แตะส่งออกอีกครั้ง';
+                    return false;
+                }
+                return true;
+            };
+
             if (!prepared) {
                 const { blobs } = await audio.getQueueBlobs(activeSession.segments, {
                     signal: request.signal,
@@ -239,24 +256,15 @@ export function createMiniPlayer({ state, audio }) {
                     },
                 });
                 if (request.signal.aborted || session !== activeSession) return;
-                const latest = state.settings();
-                const currentModel = resolveModel(latest);
-                if (currentModel !== model) {
-                    status.textContent = currentModel
-                        ? 'เปลี่ยนโมเดลแล้ว · แตะส่งออกอีกครั้ง'
-                        : 'ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ';
-                    return;
-                }
-                if (latest.apiKey !== apiKey) {
-                    status.textContent = 'เปลี่ยน API Key แล้ว · แตะส่งออกอีกครั้ง';
-                    return;
-                }
+                if (!connectionUnchanged()) return;
                 const buffers = await Promise.all(blobs.map(blob => blob.arrayBuffer()));
                 if (request.signal.aborted || session !== activeSession) return;
+                if (!connectionUnchanged()) return;
                 const stitched = stitchWavBuffers(buffers, 180);
                 prepared = { key, blob: stitched };
             }
 
+            if (!connectionUnchanged()) return;
             status.textContent = '';
             const shared = await exportWav(prepared.blob, activeSession.speaker || 'message');
             if (request.signal.aborted || session !== activeSession) return;
@@ -328,12 +336,8 @@ export function createChatControls({ state, getContext, play, playMessage, open 
         const message = quote.closest('.mes');
         const mesText = quote.closest('.mes_text');
         const id = message?.getAttribute('mesid');
-        const speakerEl = quote.closest('[data-speaker]');
-        const explicit = speakerEl && (!mesText || mesText.contains(speakerEl))
-            ? speakerEl.getAttribute('data-speaker')
-            : undefined;
         return clip(readable(quote), {
-            explicit,
+            explicit: extractQuoteSpeaker(quote, mesText),
             preceding: extractQuotePreceding(quote, mesText),
             author: id != null ? getContext().chat?.[id]?.name ?? message.getAttribute('ch_name') : undefined,
         });

@@ -307,6 +307,121 @@ test('skipNext while player.play() is pending ignores stale rejection and keeps 
     assert.deepEqual(endedReasons, ['ended']);
 });
 
+test('skipNext while export awaits a clip in response.json() keeps the shared fetch alive without errors or refetch', async t => {
+    const sampleAudio = Buffer.from([0x10, 0x00, 0x20, 0x00]).toString('base64');
+    let resolveJson0;
+    const { fetchCalls } = createAudioHarness(t, {
+        fetchImpl: (entry, callIndex) => Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => new Promise((resolve, reject) => {
+                entry.signal?.addEventListener('abort', () => reject(new TypeError('terminated')));
+                const payload = { outputs: [{ type: 'audio', data: sampleAudio, mime_type: 'audio/L16;codec=pcm;rate=24000' }] };
+                if (callIndex === 0) resolveJson0 = () => resolve(payload);
+                else resolve(payload);
+            }),
+        }),
+    });
+    const settings = {
+        apiKey: 'secret-key',
+        model: DEFAULT_MODEL,
+        customModel: '',
+        playbackRate: 1,
+        cacheAudio: false,
+    };
+    const audio = createAudio(() => settings);
+    const segments = [
+        { kind: 'narr', text: 'หนึ่ง', speaker: 'Narrator', voice: { voiceId: 'Charon', style: '' } },
+        { kind: 'quote', text: 'สอง', speaker: 'มีนา', voice: { voiceId: 'Kore', style: '' } },
+    ];
+    const events = [];
+
+    audio.playQueue(segments, {
+        target: {},
+        onProgress: progress => events.push(`${progress.index}:${progress.status}`),
+        onError: error => { throw error; },
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(fetchCalls.length, 1);
+
+    // Export joins segment 0 while response.json() is still pending.
+    const exportPromise = audio.getQueueBlobs(segments);
+    await new Promise(resolve => setTimeout(resolve, 5));
+
+    // Skip to segment 1 while segment 0 is still reading response.json().
+    assert.equal(audio.skipNext(), true);
+    assert.equal(fetchCalls[0].signal.aborted, false);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(events.at(-1), '1:playing');
+    assert.equal(fetchCalls.length, 2);
+
+    // Finish reading segment 0's response.json() -> export finishes cleanly with 2 total fetches.
+    resolveJson0();
+    const { blobs } = await exportPromise;
+    assert.equal(blobs.length, 2);
+    assert.equal(fetchCalls.length, 2);
+});
+
+test('getQueueBlobs keeps access to already-played blobs when queue ends mid-export with cacheAudio off', async t => {
+    const sampleAudio = Buffer.from([0x10, 0x00, 0x20, 0x00]).toString('base64');
+    let resolveExportSeg0;
+    const { player, fetchCalls } = createAudioHarness(t, {
+        fetchImpl: (entry, callIndex) => new Promise((resolve, reject) => {
+            entry.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+            const ok = () => resolve({
+                ok: true,
+                status: 200,
+                async json() {
+                    return { outputs: [{ type: 'audio', data: sampleAudio, mime_type: 'audio/L16;codec=pcm;rate=24000' }] };
+                },
+            });
+            if (callIndex === 0) {
+                // First segment hangs so we can skip it before it resolves.
+                return;
+            }
+            if (callIndex === 2) {
+                // Export's fetch for skipped segment 0 waits until after playback ends.
+                resolveExportSeg0 = ok;
+                return;
+            }
+            ok();
+        }),
+    });
+    const settings = {
+        apiKey: 'secret-key',
+        model: DEFAULT_MODEL,
+        customModel: '',
+        playbackRate: 1,
+        cacheAudio: false,
+    };
+    const audio = createAudio(() => settings);
+    const segments = [
+        { kind: 'narr', text: 'ท่อนแรก', speaker: 'Narrator', voice: { voiceId: 'Charon', style: '' } },
+        { kind: 'quote', text: 'ท่อนสุดท้าย', speaker: 'มีนา', voice: { voiceId: 'Kore', style: '' } },
+    ];
+
+    audio.playQueue(segments, { target: {}, onError: error => { throw error; } });
+    // Skip segment 0 so segment 1 fetches and plays.
+    assert.equal(audio.skipNext(), true);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(fetchCalls.length, 2);
+
+    // Start export -> needs segment 0 (callIndex 2), while segment 1 is already in the queue's blobs.
+    const exportPromise = audio.getQueueBlobs(segments);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(fetchCalls.length, 3);
+
+    // Queue finishes naturally while export is still loading segment 0.
+    player.emitEnded();
+    assert.equal(audio.isQueueActive(), false);
+
+    // Resolve segment 0 -> export must reuse segment 1's blob instead of fetching a 4th time.
+    resolveExportSeg0();
+    const { blobs } = await exportPromise;
+    assert.equal(blobs.length, 2);
+    assert.equal(fetchCalls.length, 3);
+});
+
 test('getQueueBlobs shares in-flight fetch for the currently loading segment without duplicate API calls', async t => {
     const deferred = [];
     const sampleAudio = Buffer.from([0x10, 0x00, 0x20, 0x00]).toString('base64');

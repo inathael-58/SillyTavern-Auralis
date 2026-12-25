@@ -56,6 +56,7 @@ export function createAudio(settings) {
     const primeUrl = URL.createObjectURL(silentWav());
     const cache = new Map();
     let active;
+    let lastQueueRun = null;
 
     function applyPlaybackRate(rate = settings().playbackRate) {
         const normalized = normalizePlaybackRate(rate);
@@ -84,6 +85,7 @@ export function createAudio(settings) {
     }
 
     function clearCache() {
+        lastQueueRun = null;
         for (const entry of cache.values()) release(entry);
         cache.clear();
     }
@@ -123,7 +125,7 @@ export function createAudio(settings) {
         const segment = run.segments[index];
         const controller = signal ? null : new AbortController();
         const fetchSignal = signal ?? controller.signal;
-        const record = { source, controller, promise: null };
+        const record = { source, controller, exportRefs: 0, promise: null };
         record.promise = fetchClip(segment, fetchSignal, { apiKey: run.apiKey, model: run.model })
             .then(entry => {
                 if (entry?.blob) run.blobs.set(index, entry.blob);
@@ -138,15 +140,18 @@ export function createAudio(settings) {
     }
 
     function stop(reason = 'stop') {
+        if (reason !== 'ended') lastQueueRun = null;
         if (!active) return;
         const previous = active;
         active = undefined;
+        if (reason === 'ended' && previous.queue) lastQueueRun = previous;
         previous.playToken += 1;
         previous.controller?.abort();
-        for (const record of previous.inflight?.values() ?? []) {
+        for (const [idx, record] of previous.inflight?.entries() ?? []) {
+            if (reason === 'ended' && (record.source === 'export' || record.exportRefs > 0)) continue;
             record.controller?.abort();
+            previous.inflight.delete(idx);
         }
-        previous.inflight?.clear();
         player.pause();
         player.loop = false;
         player.removeAttribute('src');
@@ -373,7 +378,7 @@ export function createAudio(settings) {
         }
         run.playToken += 1;
         for (const [idx, record] of run.inflight) {
-            if (idx !== nextIndex && record.source !== 'export') {
+            if (idx !== nextIndex && record.source !== 'export' && record.exportRefs === 0) {
                 record.controller?.abort();
                 run.inflight.delete(idx);
             }
@@ -390,6 +395,16 @@ export function createAudio(settings) {
         return (cached(clip, model) ?? await fetchClip(clip, signal)).blob;
     }
 
+    function findQueueRun(list, model, apiKey) {
+        if (active?.queue && active.segments === list && active.model === model && active.apiKey === apiKey) {
+            return active;
+        }
+        if (lastQueueRun && lastQueueRun.segments === list && lastQueueRun.model === model && lastQueueRun.apiKey === apiKey) {
+            return lastQueueRun;
+        }
+        return null;
+    }
+
     async function getQueueBlobs(segments, { signal, onProgress } = {}) {
         const list = Array.isArray(segments) ? segments : [];
         if (!list.length) throw new Error('ไม่มีข้อความให้อ่าน');
@@ -398,24 +413,30 @@ export function createAudio(settings) {
         const model = resolveModel(initial);
         if (!model) throw new Error(MISSING_MODEL_ERROR);
 
+        // Pin the queue reference for the entire export so finishing playback mid-export keeps its blobs.
+        const pinnedRun = findQueueRun(list, model, apiKey);
         const blobs = [];
         for (let i = 0; i < list.length; i++) {
             if (signal?.aborted) throw abortError();
             const segment = list[i];
             onProgress?.({ index: i, total: list.length });
 
-            const matchingRun = active?.queue && active.segments === list && active.model === model && active.apiKey === apiKey
-                ? active
-                : null;
-            let blob = matchingRun?.blobs.get(i) ?? cached(segment, model)?.blob;
-            if (!blob && matchingRun) {
-                const inflight = matchingRun.inflight.get(i);
+            const run = pinnedRun ?? findQueueRun(list, model, apiKey);
+            let blob = run?.blobs.get(i) ?? cached(segment, model)?.blob;
+            if (!blob && run) {
+                const inflight = run.inflight.get(i);
                 if (inflight) {
-                    const result = await waitWithSignal(inflight.promise, signal);
+                    inflight.exportRefs += 1;
+                    let result;
+                    try {
+                        result = await waitWithSignal(inflight.promise, signal);
+                    } finally {
+                        inflight.exportRefs -= 1;
+                    }
                     if (signal?.aborted) throw abortError();
                     if (result?.entry?.blob) {
                         blob = result.entry.blob;
-                        matchingRun.blobs.set(i, blob);
+                        run.blobs.set(i, blob);
                     } else if (result?.error && result.error.name !== 'AbortError') {
                         throw result.error;
                     }
@@ -425,25 +446,24 @@ export function createAudio(settings) {
                 const hit = cached(segment, model);
                 if (hit) {
                     blob = hit.blob;
-                } else {
-                    const currentRun = active?.queue && active.segments === list && active.model === model && active.apiKey === apiKey
-                        ? active
-                        : null;
-                    if (currentRun) {
-                        const record = startSegmentFetch(currentRun, i, { source: 'export', signal });
-                        const result = await waitWithSignal(record.promise, signal);
-                        if (signal?.aborted) throw abortError();
-                        if (result?.entry?.blob) blob = result.entry.blob;
-                        else throw (result?.error ?? new Error('เตรียมไฟล์เสียงไม่สำเร็จ · ลองใหม่'));
-                    } else {
-                        const fresh = await fetchClip(segment, signal, { apiKey, model });
-                        if (signal?.aborted) throw abortError();
-                        blob = fresh.blob;
+                } else if (run) {
+                    const record = startSegmentFetch(run, i, { source: 'export', signal });
+                    record.exportRefs += 1;
+                    let result;
+                    try {
+                        result = await waitWithSignal(record.promise, signal);
+                    } finally {
+                        record.exportRefs -= 1;
                     }
+                    if (signal?.aborted) throw abortError();
+                    if (result?.entry?.blob) blob = result.entry.blob;
+                    else throw (result?.error ?? new Error('เตรียมไฟล์เสียงไม่สำเร็จ · ลองใหม่'));
+                } else {
+                    const fresh = await fetchClip(segment, signal, { apiKey, model });
+                    if (signal?.aborted) throw abortError();
+                    blob = fresh.blob;
                 }
-                if (active?.queue && active.segments === list && active.model === model && active.apiKey === apiKey) {
-                    active.blobs.set(i, blob);
-                }
+                if (run) run.blobs.set(i, blob);
             }
 
             const latest = settings();

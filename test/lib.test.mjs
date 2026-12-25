@@ -7,6 +7,7 @@ import {
     cleanText,
     extractMessageSegments,
     extractQuotePreceding,
+    extractQuoteSpeaker,
     isGemini25Model,
     isVoiceDesignId,
     normalizePlaybackRate,
@@ -137,6 +138,21 @@ test('extractMessageSegments preserves reading order, speaker rules, and EXCLUDE
     ]);
 
     assert.deepEqual(extractMessageSegments(el('div', {}, [el('hud', {}, ['สถานะ'])]), { bot, voices }), []);
+});
+
+test('extractQuoteSpeaker walks up past empty data-speaker attributes and stops at root', () => {
+    const blankQuote = el('q', { 'data-speaker': '   ' }, ['สวัสดี']);
+    const mesText = el('div', { class: 'mes_text' }, [
+        el('p', { 'data-speaker': 'มีนา' }, [blankQuote]),
+    ]);
+    el('div', { class: 'mes', 'data-speaker': 'อาร์ต' }, [mesText]);
+
+    assert.equal(extractQuoteSpeaker(blankQuote, mesText), 'มีนา');
+
+    const unlabelledQuote = el('q', { 'data-speaker': '' }, ['ไม่มีชื่อ']);
+    const unlabelledText = el('div', { class: 'mes_text' }, [el('p', {}, [unlabelledQuote])]);
+    el('div', { class: 'mes', 'data-speaker': 'อาร์ต' }, [unlabelledText]);
+    assert.equal(extractQuoteSpeaker(unlabelledQuote, unlabelledText), '');
 });
 
 test('extractQuotePreceding matches extractMessageSegments across li, blockquote, p, and excluded nodes', () => {

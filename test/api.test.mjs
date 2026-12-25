@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTtsRequest, decodeAudio, decodeWav, extractAudioPayload, summarizeAudioResponse } from '../src/api.js';
+import { buildTtsRequest, decodeAudio, decodeWav, extractAudioPayload, summarizeAudioResponse, synthesize } from '../src/api.js';
 
 function encodeBase64(bytes) {
     return Buffer.from(bytes).toString('base64');
@@ -99,6 +99,31 @@ test('buildTtsRequest routes Gemini 2.5 models to generateContent and rejects vo
         text: 'สวัสดี',
         voiceId: 'Charon',
     }), /ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ/);
+});
+
+test('synthesize preserves AbortError when aborted while reading response.json()', async t => {
+    const originalFetch = globalThis.fetch;
+    t.after(() => { globalThis.fetch = originalFetch; });
+
+    const controller = new AbortController();
+    globalThis.fetch = async (_url, { signal }) => ({
+        ok: true,
+        status: 200,
+        json: () => new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new TypeError('terminated')));
+        }),
+    });
+
+    const pending = synthesize({
+        apiKey: 'secret-key',
+        text: 'สวัสดี',
+        voiceId: 'Charon',
+        signal: controller.signal,
+    });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    controller.abort();
+
+    await assert.rejects(pending, error => error.name === 'AbortError');
 });
 
 test('extractAudioPayload reads Interactions API outputs, nested content, output_audio, and candidates', () => {

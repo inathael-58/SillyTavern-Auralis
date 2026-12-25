@@ -148,6 +148,17 @@ function collectPlainText(node, parts) {
     for (const child of childList(node)) collectPlainText(child, parts);
 }
 
+export function extractQuoteSpeaker(quote, root = null) {
+    let cur = quote;
+    while (cur) {
+        const value = getAttr(cur, 'data-speaker')?.trim();
+        if (value) return value;
+        if (cur === root) break;
+        cur = cur.parentElement ?? cur.parentNode ?? null;
+    }
+    return '';
+}
+
 export function extractQuotePreceding(quote, root = null) {
     if (!quote) return '';
     let container = quote.parentElement ?? quote.parentNode ?? null;

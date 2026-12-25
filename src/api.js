@@ -269,6 +269,11 @@ function httpError(status, model) {
     return new Error('API ตอบ ' + status + ' · ' + (hints[status] ?? 'ลองใหม่'));
 }
 
+function toAbortError(error) {
+    if (error?.name === 'AbortError') return error;
+    return Object.assign(new Error('Aborted'), { name: 'AbortError' });
+}
+
 export async function synthesize({ apiKey, model, text, voiceId, style, signal }) {
     const request = buildTtsRequest({ apiKey, model, text, voiceId, style });
     let response;
@@ -280,11 +285,13 @@ export async function synthesize({ apiKey, model, text, voiceId, style, signal }
             body: JSON.stringify(request.body),
         });
     } catch (error) {
-        if (error.name === 'AbortError') throw error;
+        if (error?.name === 'AbortError' || signal?.aborted) throw toAbortError(error);
         throw new Error('เชื่อมต่อ Gemini ไม่สำเร็จ · ตรวจอินเทอร์เน็ตแล้วลองใหม่');
     }
     if (!response.ok) {
+        if (signal?.aborted) throw toAbortError();
         const body = await response.text().catch(() => '');
+        if (signal?.aborted) throw toAbortError();
         const snippet = body.replaceAll(String(apiKey ?? '').trim(), '[redacted]').replace(/\s+/g, ' ').trim().slice(0, 240);
         console.warn('[Auralis] API error', response.status, snippet);
         throw httpError(response.status, request.model);
@@ -292,7 +299,8 @@ export async function synthesize({ apiKey, model, text, voiceId, style, signal }
     let result;
     try {
         result = await response.json();
-    } catch {
+    } catch (error) {
+        if (error?.name === 'AbortError' || signal?.aborted) throw toAbortError(error);
         throw new Error('อ่านคำตอบจาก API ไม่สำเร็จ · ลองใหม่');
     }
     const audioPayload = extractAudioPayload(result);

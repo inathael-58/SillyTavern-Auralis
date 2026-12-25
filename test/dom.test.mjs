@@ -322,7 +322,7 @@ test('mini-player positions above #send_form, stitches WAV export, and retains s
     assert.equal(String.fromCharCode(...bytes.slice(8, 12)), 'WAVE');
 });
 
-test('mini-player export discards stitched output if model changes mid-flight', async t => {
+test('mini-player export discards stitched output if model changes mid-flight or during blob.arrayBuffer()', async t => {
     const { shared, setUserActivation } = createDomHarness(t);
     setUserActivation(true);
     const settings = { apiKey: 'key', model: DEFAULT_MODEL, customModel: '' };
@@ -348,9 +348,27 @@ test('mini-player export discards stitched output if model changes mid-flight', 
 
     assert.equal(shared.length, 0);
     assert.match(status.textContent, /เปลี่ยนโมเดลแล้ว/);
+
+    // Also verify model/API key changes while blob.arrayBuffer() is pending never invoke navigator.share().
+    settings.model = DEFAULT_MODEL;
+    let resolveBuffer;
+    const wavBuffer = await makeWavBlob([1, 2, 3, 4], 1000).arrayBuffer();
+    const slowBlob = {
+        arrayBuffer: () => new Promise(resolve => { resolveBuffer = () => resolve(wavBuffer); }),
+    };
+    audio.getQueueBlobs = async () => ({ blobs: [slowBlob], model: DEFAULT_MODEL, apiKey: 'key' });
+
+    const secondPending = exportBtn.click();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    settings.apiKey = 'new-key';
+    resolveBuffer();
+    await secondPending;
+
+    assert.equal(shared.length, 0);
+    assert.match(status.textContent, /เปลี่ยน API Key แล้ว/);
 });
 
-test('inline quote button and full-message button resolve the same speaker inside <li> blocks', async t => {
+test('inline quote button and full-message button resolve the same speaker inside <li> blocks and empty data-speaker', async t => {
     const { body } = createDomHarness(t);
     const narratorVoice = { id: 'narr', label: 'ผู้เล่า', voiceId: 'Charon', style: '' };
     const minaVoice = { id: 'mina', label: 'มีนา', voiceId: 'Kore', style: '' };
@@ -382,7 +400,13 @@ test('inline quote button and full-message button resolve the same speaker insid
     quote.append(createTextNode('สวัสดี'));
     li.append(createTextNode('มีนา: '), quote);
     ul.append(li);
-    mesText.append(ul);
+    const wrappedP = createElement('p');
+    wrappedP.setAttribute('data-speaker', 'มีนา');
+    const emptySpeakerQuote = createElement('q');
+    emptySpeakerQuote.setAttribute('data-speaker', '');
+    emptySpeakerQuote.append(createTextNode('ว่าไง'));
+    wrappedP.append(emptySpeakerQuote);
+    mesText.append(ul, wrappedP);
     mes.append(extraButtons, mesText);
     body.append(mes);
 
@@ -397,19 +421,23 @@ test('inline quote button and full-message button resolve the same speaker insid
     });
 
     controls.refresh();
-    const quoteBtn = mes.querySelector('.aur-btn-quote');
+    const quoteBtns = mes.querySelectorAll('.aur-btn-quote');
     const mesBtn = mes.querySelector('.aur-btn-mes');
-    assert.ok(quoteBtn);
+    assert.equal(quoteBtns.length, 2);
     assert.ok(mesBtn);
 
-    await quoteBtn.click();
+    await quoteBtns[0].click();
+    await quoteBtns[1].click();
     await mesBtn.click();
 
-    assert.equal(playedClips.length, 1);
+    assert.equal(playedClips.length, 2);
     assert.equal(playedMessages.length, 1);
-    const queueQuote = playedMessages[0].segments.find(segment => segment.kind === 'quote');
-    assert.equal(playedClips[0].speaker, 'มีนา');
-    assert.equal(playedClips[0].voice, minaVoice);
-    assert.equal(queueQuote.speaker, playedClips[0].speaker);
-    assert.equal(queueQuote.voice, playedClips[0].voice);
+    const queueQuotes = playedMessages[0].segments.filter(segment => segment.kind === 'quote');
+    assert.equal(queueQuotes.length, 2);
+    for (let i = 0; i < 2; i++) {
+        assert.equal(playedClips[i].speaker, 'มีนา');
+        assert.equal(playedClips[i].voice, minaVoice);
+        assert.equal(queueQuotes[i].speaker, playedClips[i].speaker);
+        assert.equal(queueQuotes[i].voice, playedClips[i].voice);
+    }
 });
