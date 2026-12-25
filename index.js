@@ -233,7 +233,7 @@ function init() {
         }
 
         const eventTypes = context.eventTypes ?? context.event_types ?? {};
-        for (const name of ['CHARACTER_MESSAGE_RENDERED', 'MESSAGE_UPDATED']) {
+        for (const name of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED']) {
             if (eventTypes[name]) context.eventSource?.on(eventTypes[name], mesId => controls.refresh(mesId));
         }
         if (eventTypes.CHAT_CHANGED) {

@@ -6,6 +6,7 @@ import {
     buildCacheKey,
     cleanText,
     extractMessageSegments,
+    extractQuotePreceding,
     isGemini25Model,
     isVoiceDesignId,
     normalizePlaybackRate,
@@ -20,18 +21,25 @@ const bot = { narratorVoice: 'narrator', characterVoice: 'main', voiceMap: { ม
 const resolve = input => resolveSpeaker({ bot, voices, ...input });
 
 function textNode(value) {
-    return { nodeType: 3, textContent: value };
+    return { nodeType: 3, textContent: value, parentElement: null };
 }
 
 function el(tag, attrs = {}, children = []) {
-    return {
+    const node = {
         nodeType: 1,
         tagName: tag.toUpperCase(),
         className: attrs.class ?? '',
         hidden: attrs.hidden === true,
         attributes: attrs,
-        childNodes: children.map(child => (typeof child === 'string' ? textNode(child) : child)),
+        parentElement: null,
+        childNodes: [],
     };
+    node.childNodes = children.map(child => {
+        const item = typeof child === 'string' ? textNode(child) : child;
+        item.parentElement = node;
+        return item;
+    });
+    return node;
 }
 
 function makeWav(pcmBytes, { sampleRate = 24000, channels = 1, bitsPerSample = 16, extraChunk = null } = {}) {
@@ -129,6 +137,37 @@ test('extractMessageSegments preserves reading order, speaker rules, and EXCLUDE
     ]);
 
     assert.deepEqual(extractMessageSegments(el('div', {}, [el('hud', {}, ['สถานะ'])]), { bot, voices }), []);
+});
+
+test('extractQuotePreceding matches extractMessageSegments across li, blockquote, p, and excluded nodes', () => {
+    const liQuote = el('q', {}, ['สวัสดี']);
+    const blockquoteQuote = el('q', {}, ['ว่าไง']);
+    const secondInP = el('q', {}, ['สอง']);
+    const directQuote = el('q', {}, ['ลอยอยู่']);
+    const root = el('div', { class: 'mes_text' }, [
+        el('ul', {}, [
+            el('li', {}, ['มีนา: ', el('span', { hidden: true }, ['อาร์ต: ']), liQuote]),
+        ]),
+        el('blockquote', {}, ['อาร์ต: ', blockquoteQuote]),
+        el('p', {}, ['มีนา: ', el('q', {}, ['หนึ่ง']), ' อาร์ต: ', secondInP]),
+        el('p', {}, ['มีนา:']),
+        directQuote,
+    ]);
+
+    assert.equal(extractQuotePreceding(liQuote, root), 'มีนา:');
+    assert.equal(extractQuotePreceding(blockquoteQuote, root), 'อาร์ต:');
+    assert.equal(extractQuotePreceding(secondInP, root), 'มีนา: อาร์ต:');
+    assert.equal(extractQuotePreceding(directQuote, root), '');
+
+    const segments = extractMessageSegments(root, { author: 'คนอื่น', bot, voices })
+        .filter(segment => segment.kind === 'quote');
+    assert.deepEqual(
+        [liQuote, blockquoteQuote, secondInP, directQuote].map(q => resolve({
+            preceding: extractQuotePreceding(q, root),
+            author: 'คนอื่น',
+        })),
+        [segments[0], segments[1], segments[3], segments[4]].map(({ speaker, voice }) => ({ speaker, voice })),
+    );
 });
 
 test('stitchWavBuffers joins PCM WAV buffers with a silence gap and supports extra RIFF chunks', async () => {

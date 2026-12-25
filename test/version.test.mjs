@@ -28,6 +28,13 @@ test('manifest.json version matches VERSION in index.js and all reload FILES exi
     }
 });
 
+test('index.js subscribes to character, user, and updated message render events', () => {
+    const indexSrc = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    for (const eventName of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED']) {
+        assert.ok(indexSrc.includes(`'${eventName}'`), 'Missing message event subscription: ' + eventName);
+    }
+});
+
 test('model selector option labels stay within 20 chars for iPhone WebKit', () => {
     for (const option of TTS_MODELS) {
         assert.ok(Array.from(option.label).length <= 20, 'Option label too long: ' + option.label);

@@ -8,6 +8,25 @@ function abortError() {
     return Object.assign(new Error('Aborted'), { name: 'AbortError' });
 }
 
+function waitWithSignal(promise, signal) {
+    if (!signal) return promise;
+    if (signal.aborted) return Promise.reject(abortError());
+    return new Promise((resolve, reject) => {
+        const onAbort = () => reject(abortError());
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+            value => {
+                signal.removeEventListener('abort', onAbort);
+                resolve(value);
+            },
+            error => {
+                signal.removeEventListener('abort', onAbort);
+                reject(error);
+            },
+        );
+    });
+}
+
 function silentWav() {
     const samples = 2000;
     const buffer = new ArrayBuffer(44 + samples * 2);
@@ -98,12 +117,36 @@ export function createAudio(settings) {
         return entry;
     }
 
+    function startSegmentFetch(run, index, { source, signal } = {}) {
+        const existing = run.inflight.get(index);
+        if (existing) return existing;
+        const segment = run.segments[index];
+        const controller = signal ? null : new AbortController();
+        const fetchSignal = signal ?? controller.signal;
+        const record = { source, controller, promise: null };
+        record.promise = fetchClip(segment, fetchSignal, { apiKey: run.apiKey, model: run.model })
+            .then(entry => {
+                if (entry?.blob) run.blobs.set(index, entry.blob);
+                return { entry };
+            })
+            .catch(error => ({ error }))
+            .finally(() => {
+                if (run.inflight.get(index) === record) run.inflight.delete(index);
+            });
+        run.inflight.set(index, record);
+        return record;
+    }
+
     function stop(reason = 'stop') {
         if (!active) return;
         const previous = active;
         active = undefined;
+        previous.playToken += 1;
         previous.controller?.abort();
-        previous.prefetchController?.abort();
+        for (const record of previous.inflight?.values() ?? []) {
+            record.controller?.abort();
+        }
+        previous.inflight?.clear();
         player.pause();
         player.loop = false;
         player.removeAttribute('src');
@@ -124,21 +167,13 @@ export function createAudio(settings) {
         if (active !== run || !run.queue || nextIndex >= run.segments.length) return;
         const segment = run.segments[nextIndex];
         if (!segment?.voice) return;
-        if (run.blobs.has(nextIndex) || cached(segment, run.model)) return;
-        if (run.prefetchIndex === nextIndex && run.prefetchPromise) return;
-        run.prefetchController?.abort();
-        const controller = new AbortController();
-        run.prefetchController = controller;
-        run.prefetchIndex = nextIndex;
-        run.prefetchPromise = fetchClip(segment, controller.signal, { apiKey: run.apiKey, model: run.model })
-            .then(entry => {
-                if (active === run && entry?.blob) run.blobs.set(nextIndex, entry.blob);
-                return { entry };
-            })
-            .catch(error => ({ error }));
+        if (run.blobs.has(nextIndex) || cached(segment, run.model) || run.inflight.has(nextIndex)) return;
+        startSegmentFetch(run, nextIndex, { source: 'prefetch' });
     }
 
     function start(run, entry) {
+        const token = ++run.playToken;
+        const segmentIndex = run.index;
         if (run.revokeOnStop && run.entry?.url && run.entry !== entry) {
             URL.revokeObjectURL(run.entry.url);
         }
@@ -149,20 +184,22 @@ export function createAudio(settings) {
         player.src = run.entry.url;
         applyPlaybackRate();
         player.play().then(() => {
-            if (active === run) {
-                applyPlaybackRate();
-                run.setStatus('playing');
-                if (run.queue) {
-                    run.onProgress?.({
-                        index: run.index,
-                        total: run.segments.length,
-                        speaker: run.segments[run.index].speaker,
-                        status: 'playing',
-                    });
-                    prefetchNext(run, run.index + 1);
-                }
+            if (active !== run || run.playToken !== token || (run.queue && run.index !== segmentIndex)) return;
+            applyPlaybackRate();
+            run.setStatus('playing');
+            if (run.queue) {
+                run.onProgress?.({
+                    index: run.index,
+                    total: run.segments.length,
+                    speaker: run.segments[run.index].speaker,
+                    status: 'playing',
+                });
+                prefetchNext(run, run.index + 1);
             }
-        }).catch(() => fail(run, new Error('เล่นเสียงไม่ได้ · แตะเพื่อลองใหม่')));
+        }).catch(() => {
+            if (active !== run || run.playToken !== token || (run.queue && run.index !== segmentIndex)) return;
+            fail(run, new Error('เล่นเสียงไม่ได้ · แตะเพื่อลองใหม่'));
+        });
     }
 
     function playQueueSegment(run, index) {
@@ -186,26 +223,17 @@ export function createAudio(settings) {
 
         const entry = cached(segment, run.model);
         if (entry) {
-            if (run.prefetchIndex === index) {
-                run.prefetchIndex = -1;
-                run.prefetchPromise = null;
-                run.prefetchController = null;
-            }
             run.blobs.set(index, entry.blob);
             start(run, entry);
             return;
         }
         const savedBlob = run.blobs.get(index);
         if (savedBlob) {
-            if (run.prefetchIndex === index) {
-                run.prefetchIndex = -1;
-                run.prefetchPromise = null;
-                run.prefetchController = null;
-            }
             start(run, { blob: savedBlob });
             return;
         }
 
+        run.playToken += 1;
         if (run.revokeOnStop && run.entry?.url) URL.revokeObjectURL(run.entry.url);
         run.entry = undefined;
         run.revokeOnStop = false;
@@ -214,38 +242,27 @@ export function createAudio(settings) {
         player.src = primeUrl;
         player.play().catch(() => {});
 
-        let promise;
-        if (run.prefetchIndex === index && run.prefetchPromise) {
-            const pending = run.prefetchPromise;
-            const prefetchCtrl = run.prefetchController;
-            run.prefetchIndex = -1;
-            run.prefetchPromise = null;
-            run.prefetchController = null;
-            if (prefetchCtrl) run.controller = prefetchCtrl;
-            promise = pending.then(result => {
-                if (active !== run || run.index !== index) throw abortError();
-                if (result?.entry) return result.entry;
-                if (result?.error && result.error.name !== 'AbortError') throw result.error;
-                run.controller = new AbortController();
-                return fetchClip(segment, run.controller.signal, { apiKey: run.apiKey, model: run.model });
-            });
-        } else {
-            promise = fetchClip(segment, run.controller.signal, { apiKey: run.apiKey, model: run.model });
-        }
-
-        promise.then(fresh => {
+        const resolveEntry = record => record.promise.then(result => {
             if (active !== run || run.index !== index) return;
-            if (resolveModel(settings()) !== run.model || settings().apiKey !== run.apiKey) {
-                stop('stop');
+            if (result?.entry) {
+                if (resolveModel(settings()) !== run.model || settings().apiKey !== run.apiKey) {
+                    stop('stop');
+                    return;
+                }
+                run.blobs.set(index, result.entry.blob);
+                start(run, result.entry);
                 return;
             }
-            run.blobs.set(index, fresh.blob);
-            start(run, fresh);
-        }).catch(error => {
-            if (active !== run || run.index !== index) return;
-            if (error?.name === 'AbortError') return;
-            fail(run, error);
+            if (result?.error?.name === 'AbortError') {
+                if (record.source !== 'play') {
+                    resolveEntry(startSegmentFetch(run, index, { source: 'play' }));
+                }
+                return;
+            }
+            fail(run, result?.error ?? new Error('เล่นเสียงไม่ได้ · ลองใหม่'));
         });
+
+        resolveEntry(startSegmentFetch(run, index, { source: 'play' }));
     }
 
     function advanceQueue(run) {
@@ -255,7 +272,6 @@ export function createAudio(settings) {
             stop('ended');
             return;
         }
-        run.controller = new AbortController();
         run.index = nextIndex;
         playQueueSegment(run, nextIndex);
     }
@@ -279,7 +295,7 @@ export function createAudio(settings) {
             return;
         }
         stop();
-        const run = { target, key, setStatus, onError, controller: new AbortController() };
+        const run = { target, key, playToken: 0, setStatus, onError, controller: new AbortController() };
         active = run;
         if (!model) {
             fail(run, new Error(MISSING_MODEL_ERROR));
@@ -324,17 +340,15 @@ export function createAudio(settings) {
             target,
             segments: list,
             index: 0,
+            playToken: 0,
             apiKey,
             model,
             blobs: new Map(),
+            inflight: new Map(),
             setStatus,
             onProgress,
             onError,
             onEnd,
-            controller: new AbortController(),
-            prefetchController: null,
-            prefetchIndex: -1,
-            prefetchPromise: null,
         };
         active = run;
         if (!list.length) {
@@ -357,14 +371,13 @@ export function createAudio(settings) {
             stop('ended');
             return false;
         }
-        run.controller?.abort();
-        if (run.prefetchIndex !== nextIndex) {
-            run.prefetchController?.abort();
-            run.prefetchController = null;
-            run.prefetchIndex = -1;
-            run.prefetchPromise = null;
+        run.playToken += 1;
+        for (const [idx, record] of run.inflight) {
+            if (idx !== nextIndex && record.source !== 'export') {
+                record.controller?.abort();
+                run.inflight.delete(idx);
+            }
         }
-        run.controller = new AbortController();
         player.pause();
         run.index = nextIndex;
         playQueueSegment(run, nextIndex);
@@ -391,18 +404,20 @@ export function createAudio(settings) {
             const segment = list[i];
             onProgress?.({ index: i, total: list.length });
 
-            let blob;
             const matchingRun = active?.queue && active.segments === list && active.model === model && active.apiKey === apiKey
                 ? active
                 : null;
-            if (matchingRun) {
-                blob = matchingRun.blobs.get(i);
-                if (!blob && matchingRun.prefetchIndex === i && matchingRun.prefetchPromise) {
-                    const prefetched = await matchingRun.prefetchPromise;
+            let blob = matchingRun?.blobs.get(i) ?? cached(segment, model)?.blob;
+            if (!blob && matchingRun) {
+                const inflight = matchingRun.inflight.get(i);
+                if (inflight) {
+                    const result = await waitWithSignal(inflight.promise, signal);
                     if (signal?.aborted) throw abortError();
-                    if (prefetched?.entry?.blob) {
-                        blob = prefetched.entry.blob;
+                    if (result?.entry?.blob) {
+                        blob = result.entry.blob;
                         matchingRun.blobs.set(i, blob);
+                    } else if (result?.error && result.error.name !== 'AbortError') {
+                        throw result.error;
                     }
                 }
             }
@@ -411,9 +426,20 @@ export function createAudio(settings) {
                 if (hit) {
                     blob = hit.blob;
                 } else {
-                    const fresh = await fetchClip(segment, signal, { apiKey, model });
-                    if (signal?.aborted) throw abortError();
-                    blob = fresh.blob;
+                    const currentRun = active?.queue && active.segments === list && active.model === model && active.apiKey === apiKey
+                        ? active
+                        : null;
+                    if (currentRun) {
+                        const record = startSegmentFetch(currentRun, i, { source: 'export', signal });
+                        const result = await waitWithSignal(record.promise, signal);
+                        if (signal?.aborted) throw abortError();
+                        if (result?.entry?.blob) blob = result.entry.blob;
+                        else throw (result?.error ?? new Error('เตรียมไฟล์เสียงไม่สำเร็จ · ลองใหม่'));
+                    } else {
+                        const fresh = await fetchClip(segment, signal, { apiKey, model });
+                        if (signal?.aborted) throw abortError();
+                        blob = fresh.blob;
+                    }
                 }
                 if (active?.queue && active.segments === list && active.model === model && active.apiKey === apiKey) {
                     active.blobs.set(i, blob);

@@ -148,6 +148,48 @@ function collectPlainText(node, parts) {
     for (const child of childList(node)) collectPlainText(child, parts);
 }
 
+export function extractQuotePreceding(quote, root = null) {
+    if (!quote) return '';
+    let container = quote.parentElement ?? quote.parentNode ?? null;
+    while (container && container !== root) {
+        const tag = String(container.tagName ?? '').toLowerCase();
+        if (BLOCK_TAGS.has(tag)) break;
+        container = container.parentElement ?? container.parentNode ?? null;
+    }
+    if (!container) return '';
+
+    const parts = [];
+    let found = false;
+
+    function walk(node, isContainer) {
+        if (!node || found) return;
+        if (node === quote) {
+            found = true;
+            return;
+        }
+        if (node.nodeType === 3) {
+            parts.push(node.textContent ?? node.nodeValue ?? '');
+            return;
+        }
+        if (node.nodeType !== 1) return;
+        if (!isContainer && isExcludedElement(node)) return;
+        const tag = String(node.tagName ?? '').toLowerCase();
+        if (tag === 'br') {
+            parts.push(' ');
+            return;
+        }
+        if (tag === 'q') return;
+        if (!isContainer && BLOCK_TAGS.has(tag)) return;
+        for (const child of childList(node)) {
+            walk(child, false);
+            if (found) return;
+        }
+    }
+
+    walk(container, true);
+    return found ? cleanText(parts.join('')) : '';
+}
+
 export function extractMessageSegments(root, { author, bot, voices = [] } = {}) {
     if (!root || !bot) return [];
     const segments = [];

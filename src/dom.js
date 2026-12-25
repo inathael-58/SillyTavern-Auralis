@@ -1,5 +1,12 @@
 import { exportWav } from './audio.js';
-import { cleanText, extractMessageSegments, resolveModel, resolveSpeaker, stitchWavBuffers } from './lib.js';
+import {
+    cleanText,
+    extractMessageSegments,
+    extractQuotePreceding,
+    resolveModel,
+    resolveSpeaker,
+    stitchWavBuffers,
+} from './lib.js';
 
 const ICONS = {
     idle: 'fa-volume-high',
@@ -319,18 +326,15 @@ export function createChatControls({ state, getContext, play, playMessage, open 
 
     function quoteClip(quote) {
         const message = quote.closest('.mes');
+        const mesText = quote.closest('.mes_text');
         const id = message?.getAttribute('mesid');
-        const paragraph = quote.closest('p');
-        let preceding;
-        if (paragraph) {
-            const range = document.createRange();
-            range.selectNodeContents(paragraph);
-            range.setEndBefore(quote);
-            preceding = readable(range.cloneContents(), true);
-        }
+        const speakerEl = quote.closest('[data-speaker]');
+        const explicit = speakerEl && (!mesText || mesText.contains(speakerEl))
+            ? speakerEl.getAttribute('data-speaker')
+            : undefined;
         return clip(readable(quote), {
-            explicit: quote.closest('[data-speaker]')?.getAttribute('data-speaker'),
-            preceding,
+            explicit,
+            preceding: extractQuotePreceding(quote, mesText),
             author: id != null ? getContext().chat?.[id]?.name ?? message.getAttribute('ch_name') : undefined,
         });
     }
