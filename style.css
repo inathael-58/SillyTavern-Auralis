@@ -141,12 +141,6 @@ body.aur-disabled .aur-btn,
     gap: 0.35rem;
 }
 
-#aur_player .menu_button {
-    min-height: 44px;
-    min-width: 44px;
-    padding: 0.4rem 0.7rem;
-}
-
 #aur_sheet {
     position: fixed;
     left: 0;
@@ -249,6 +243,12 @@ body.aur-disabled .aur-btn,
     color: var(--aur-fg);
     white-space: normal;
     overflow-wrap: anywhere;
+}
+
+#aur_player .menu_button {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0.4rem 0.7rem;
 }
 
 #aur_sheet .aur-voice-option[data-aur-selected="true"] {
