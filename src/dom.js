@@ -145,7 +145,7 @@ export function createChatControls({ state, getContext, play, open }) {
             hideSelection();
             return;
         }
-        const scoped = mesId != null;
+        const scoped = typeof mesId === 'number' || (typeof mesId === 'string' && mesId !== '');
         const root = scoped ? document.querySelector('.mes[mesid="' + CSS.escape(String(mesId)) + '"]') : document;
         if (!root) return;
         const settings = state.settings();
