@@ -52,7 +52,7 @@ test('includes model, voice, style, and cleaned text in the cache key with 3-arg
     );
     assert.equal(
         buildCacheKey('', 'voice_123', undefined, 'สวัสดี'),
-        DEFAULT_MODEL + '::voice_123::::สวัสดี',
+        '::voice_123::::สวัสดี',
     );
     assert.equal(buildCacheKey('Charon', 'calm', 'สวัสดี'), 'Charon::calm::สวัสดี');
 });

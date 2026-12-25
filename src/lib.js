@@ -68,7 +68,7 @@ export function buildCacheKey(first, second, third, fourth) {
     if (arguments.length === 3) {
         return [first, second ?? '', third].join('::');
     }
-    return [first || DEFAULT_MODEL, second, third ?? '', fourth].join('::');
+    return [first ?? '', second, third ?? '', fourth].join('::');
 }
 
 export function wavFilename(speaker, date = new Date()) {

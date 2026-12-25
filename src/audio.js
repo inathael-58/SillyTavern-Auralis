@@ -2,6 +2,7 @@ import { synthesize } from './api.js';
 import { buildCacheKey, cleanText, normalizePlaybackRate, resolveModel, wavFilename } from './lib.js';
 
 const CACHE_LIMIT = 40;
+const MISSING_MODEL_ERROR = 'ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ';
 
 function silentWav() {
     const samples = 2000;
@@ -44,7 +45,7 @@ export function createAudio(settings) {
     }
 
     function cached(clip, model = resolveModel(settings())) {
-        if (!settings().cacheAudio) return undefined;
+        if (!settings().cacheAudio || !model) return undefined;
         const key = clipKey(clip, model);
         const entry = cache.get(key);
         if (entry) {
@@ -136,15 +137,21 @@ export function createAudio(settings) {
     });
 
     function play(clip, { target, setStatus = () => {}, onError }) {
-        if (active?.target === target) {
+        const model = resolveModel(settings());
+        const key = model ? clipKey(clip, model) : '';
+        if (active?.target === target && active.key === key) {
             stop();
             return;
         }
         stop();
-        const run = { target, setStatus, onError, controller: new AbortController() };
+        const run = { target, key, setStatus, onError, controller: new AbortController() };
         active = run;
+        if (!model) {
+            fail(run, new Error(MISSING_MODEL_ERROR));
+            return;
+        }
         setStatus('loading');
-        const entry = cached(clip);
+        const entry = cached(clip, model);
         if (entry) {
             start(run, entry);
             return;
@@ -160,7 +167,9 @@ export function createAudio(settings) {
     }
 
     async function getBlob(clip, signal) {
-        return (cached(clip) ?? await fetchClip(clip, signal)).blob;
+        const model = resolveModel(settings());
+        if (!model) throw new Error(MISSING_MODEL_ERROR);
+        return (cached(clip, model) ?? await fetchClip(clip, signal)).blob;
     }
 
     return {
