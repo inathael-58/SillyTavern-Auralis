@@ -1,0 +1,289 @@
+import { button } from './dom.js';
+
+function action(text, handler, icon) {
+    const control = button(text, icon, 'menu_button');
+    control.addEventListener('click', handler);
+    return control;
+}
+
+function statusLine() {
+    const status = document.createElement('div');
+    status.className = 'aur-status';
+    status.setAttribute('role', 'status');
+    return status;
+}
+
+function row(text, control) {
+    const label = document.createElement('label');
+    label.className = 'aur-field';
+    const caption = document.createElement('span');
+    caption.textContent = text;
+    label.append(caption, control);
+    return label;
+}
+
+function field(value = '') {
+    const input = document.createElement('input');
+    input.className = 'text_pole';
+    input.value = value;
+    return input;
+}
+
+function voiceSelect(voices, value) {
+    const select = document.createElement('select');
+    select.className = 'text_pole';
+    select.add(new Option('ค่าเริ่มต้น', ''));
+    for (const voice of voices) {
+        const chars = Array.from(voice.label);
+        const label = chars.length > 20 ? chars.slice(0, 19).join('') + '…' : voice.label;
+        select.add(new Option(label, voice.id));
+    }
+    select.value = voices.some(voice => voice.id === value) ? value : '';
+    return select;
+}
+
+export function mountSettings({ host, state, audio, diagnostics, version, update, setEnabled }) {
+    const data = state.settings();
+    const root = document.createElement('div');
+    root.id = 'aur_settings';
+    root.className = 'aur-settings inline-drawer';
+    root.innerHTML = `
+        <div class="inline-drawer-toggle inline-drawer-header">
+            <b>Auralis</b><i class="inline-drawer-icon fa-solid fa-circle-chevron-down down" aria-hidden="true"></i>
+        </div>
+        <div class="inline-drawer-content">
+            <section class="aur-section"><h4>การเชื่อมต่อ</h4><div data-aur="connection"></div></section>
+            <section class="aur-section"><h4>การทำงาน</h4><div data-aur="behavior"></div></section>
+            <section class="aur-section"><h4>คลังเสียง</h4><div data-aur="library"></div></section>
+            <section class="aur-section"><h4>เสียงของบอทนี้</h4><div data-aur="mapping"></div></section>
+            <section class="aur-section"><h4>วินิจฉัย</h4><div data-aur="diagnostics"></div></section>
+        </div>`;
+    const part = name => root.querySelector('[data-aur="' + name + '"]');
+    const connection = part('connection');
+    const key = field(data.apiKey);
+    key.type = 'password';
+    key.autocomplete = 'off';
+    const connectionStatus = statusLine();
+    const sample = { voiceId: 'Charon', style: '' };
+
+    function test(voice, status, control) {
+        status.textContent = 'กำลังทดสอบเสียง';
+        audio.play({ text: 'สวัสดี', voice }, {
+            target: control,
+            setStatus(value) {
+                if (value === 'idle') status.textContent = '';
+                if (value === 'playing') status.textContent = 'ทดสอบสำเร็จ';
+            },
+            onError(error) { status.textContent = error.message; },
+        });
+    }
+
+    key.addEventListener('input', () => {
+        data.apiKey = key.value.trim();
+        audio.stop();
+        audio.clearCache();
+        state.save();
+        connectionStatus.textContent = '';
+    });
+    connection.append(row('API Key', key), action('ทดสอบ', event => test(sample, connectionStatus, event.currentTarget)), connectionStatus);
+
+    const behavior = part('behavior');
+    function checkbox(label, get, set) {
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = get();
+        input.addEventListener('change', () => set(input.checked));
+        behavior.append(row(label, input));
+        return input;
+    }
+
+    const enabled = checkbox('เปิดใช้งานในบอทนี้', () => !!state.bot()?.enabled, setEnabled);
+    const toggles = {
+        showQuoteButtons: 'ปุ่มท้ายบทพูด (<q>)',
+        showNarrationButtons: 'ปุ่มท้ายบรรยาย (<p>)',
+        showSelectionPopup: 'ลากคลุมเพื่ออ่าน',
+        cacheAudio: 'แคชเสียงในเซสชัน',
+        defaultEnabledForNewBots: 'เปิดอัตโนมัติสำหรับบอทใหม่',
+    };
+    for (const [name, label] of Object.entries(toggles)) {
+        checkbox(label, () => data[name], checked => {
+            data[name] = checked;
+            if (name === 'cacheAudio' && !checked) audio.clearCache();
+            state.save();
+            update();
+        });
+    }
+
+    const library = part('library');
+    let voiceSequence = 0;
+
+    function renderLibrary() {
+        library.replaceChildren();
+        if (!data.voices.length) {
+            const empty = document.createElement('p');
+            empty.textContent = 'ยังไม่มีเสียงในคลัง · กด เพิ่มเสียง เพื่อใส่ Voice ID';
+            library.append(empty);
+        }
+        for (const voice of data.voices) {
+            const card = document.createElement('div');
+            card.className = 'aur-card';
+            const label = document.createElement('strong');
+            label.textContent = voice.label;
+            const id = document.createElement('small');
+            id.className = 'aur-voice-id';
+            id.textContent = id.title = voice.voiceId;
+            const status = statusLine();
+            card.append(label, id, action('ทดสอบ', event => test(voice, status, event.currentTarget)),
+                action('แก้ไข', () => editVoice(voice)), action('ลบ', () => {
+                    const index = data.voices.indexOf(voice);
+                    if (index < 0) return;
+                    data.voices.splice(index, 1);
+                    for (const bot of Object.values(data.bots)) {
+                        if (bot.narratorVoice === voice.id) bot.narratorVoice = '';
+                        if (bot.characterVoice === voice.id) bot.characterVoice = '';
+                        for (const [name, id] of Object.entries(bot.voiceMap ?? {})) {
+                            if (id === voice.id) delete bot.voiceMap[name];
+                        }
+                    }
+                    state.save();
+                    renderLibrary();
+                    refreshBot();
+                }), status);
+            library.append(card);
+        }
+        library.append(action('เพิ่มเสียง', () => editVoice(), 'fa-plus'));
+    }
+
+    function editVoice(voice) {
+        library.querySelector('form')?.remove();
+        const form = document.createElement('form');
+        form.className = 'aur-card';
+        const label = field(voice?.label);
+        const id = field(voice?.voiceId);
+        const style = field(voice?.style);
+        label.required = id.required = true;
+        const save = button('บันทึก', null, 'menu_button');
+        save.type = 'submit';
+        const status = statusLine();
+        form.append(row('ชื่อเรียก', label), row('Voice ID หรือชื่อเสียง', id), row('Style เริ่มต้น', style),
+            save, action('ยกเลิก', () => form.remove()), status);
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            const values = { label: label.value.trim(), voiceId: id.value.trim(), style: style.value.trim() };
+            if (!values.label || !values.voiceId) {
+                status.textContent = 'กรอกชื่อเรียกและ Voice ID หรือชื่อเสียง';
+                return;
+            }
+            if (voice) Object.assign(voice, values);
+            else data.voices.push({ id: Date.now().toString(36) + '-' + (++voiceSequence), ...values });
+            state.save();
+            renderLibrary();
+            refreshBot();
+        });
+        library.append(form);
+        label.focus();
+    }
+
+    const mapping = part('mapping');
+
+    function refreshBot() {
+        const bot = state.bot();
+        enabled.checked = !!bot?.enabled;
+        enabled.disabled = !bot;
+        mapping.replaceChildren();
+        if (!bot) {
+            mapping.textContent = 'เปิดแชทเพื่อตั้งค่าเสียงของบอทนี้';
+            return;
+        }
+
+        for (const [name, title] of [['narratorVoice', 'เสียง Narrator'], ['characterVoice', 'เสียงตัวละครหลัก']]) {
+            const select = voiceSelect(data.voices, bot[name]);
+            select.addEventListener('change', () => {
+                bot[name] = select.value;
+                state.save();
+            });
+            mapping.append(row(title, select));
+        }
+
+        const rows = document.createElement('div');
+        const add = (original = '', voiceId = '') => {
+            const item = document.createElement('div');
+            item.className = 'aur-card';
+            const name = field(original);
+            name.placeholder = 'ชื่อตัวละคร';
+            name.setAttribute('aria-label', 'ชื่อตัวละคร');
+            const select = voiceSelect(data.voices, voiceId);
+            select.setAttribute('aria-label', 'เสียงของตัวละคร');
+            const status = statusLine();
+            let previous = original;
+            function save() {
+                const next = name.value.trim();
+                if (!next) {
+                    status.textContent = 'กรอกชื่อตัวละคร';
+                    return;
+                }
+                if (previous !== next && Object.hasOwn(bot.voiceMap, next)) {
+                    status.textContent = 'มีชื่อตัวละครนี้แล้ว';
+                    return;
+                }
+                if (previous && previous !== next) delete bot.voiceMap[previous];
+                Object.defineProperty(bot.voiceMap, next, {
+                    value: select.value, enumerable: true, configurable: true, writable: true,
+                });
+                previous = next;
+                status.textContent = '';
+                state.save();
+            }
+            name.addEventListener('change', save);
+            select.addEventListener('change', save);
+            const fields = document.createElement('div');
+            fields.className = 'aur-field';
+            fields.append(name, select, action('ลบ', () => {
+                if (previous) {
+                    delete bot.voiceMap[previous];
+                    state.save();
+                }
+                item.remove();
+            }));
+            item.append(fields, status);
+            rows.append(item);
+            return name;
+        };
+        for (const [name, voiceId] of Object.entries(bot.voiceMap)) add(name, voiceId);
+        mapping.append(rows, action('เพิ่มตัวละคร', () => add().focus(), 'fa-plus'));
+    }
+
+    const diag = part('diagnostics');
+    const report = document.createElement('textarea');
+    report.className = 'text_pole aur-report';
+    report.readOnly = true;
+    report.rows = 8;
+    report.setAttribute('aria-label', 'รายงานวินิจฉัย');
+    const copyStatus = statusLine();
+    const run = action('วินิจฉัย', async () => {
+        run.disabled = true;
+        try {
+            report.value = await diagnostics.run();
+        } catch (error) {
+            report.value = 'วินิจฉัยไม่สำเร็จ · ' + error.message;
+        } finally {
+            run.disabled = false;
+        }
+    }, 'fa-stethoscope');
+    const copy = action('คัดลอก', async () => {
+        if (!report.value) return;
+        try {
+            await navigator.clipboard.writeText(report.value);
+            copyStatus.textContent = 'คัดลอกแล้ว';
+        } catch {
+            report.focus();
+            report.select();
+            copyStatus.textContent = 'เลือกข้อความไว้แล้ว · กดคัดลอกได้เลย';
+        }
+    }, 'fa-copy');
+    diag.append(document.createTextNode('v' + version + ' '), run, report, copy, copyStatus);
+    renderLibrary();
+    refreshBot();
+    host.append(root);
+    return { refreshBot };
+}

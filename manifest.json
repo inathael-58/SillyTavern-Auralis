@@ -1,0 +1,11 @@
+{
+  "display_name": "Auralis",
+  "version": "0.1.0",
+  "js": "index.js",
+  "css": "style.css",
+  "author": "inathael-58",
+  "homePage": "https://github.com/inathael-58/SillyTavern-Auralis",
+  "loading_order": 100,
+  "requires": [],
+  "optional": []
+}
