@@ -137,7 +137,9 @@ export function createAudio(settings) {
     });
 
     function play(clip, { target, setStatus = () => {}, onError }) {
-        const model = resolveModel(settings());
+        const current = settings();
+        const apiKey = current.apiKey;
+        const model = resolveModel(current);
         const key = model ? clipKey(clip, model) : '';
         if (active?.target === target && active.key === key) {
             stop();
@@ -162,7 +164,12 @@ export function createAudio(settings) {
         player.src = primeUrl;
         player.play().catch(() => {});
         fetchClip(clip, run.controller.signal).then(fresh => {
-            if (active === run) start(run, fresh);
+            if (active !== run) return;
+            if (resolveModel(settings()) !== model || settings().apiKey !== apiKey) {
+                stop();
+                return;
+            }
+            start(run, fresh);
         }).catch(error => fail(run, error));
     }
 

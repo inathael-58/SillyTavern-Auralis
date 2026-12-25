@@ -205,7 +205,9 @@ export function createSheet({ state, audio, onError, onSettingsChange }) {
             download.disabled = true;
             status.textContent = '';
             try {
-                const model = resolveModel(state.settings());
+                const initial = state.settings();
+                const apiKey = initial.apiKey;
+                const model = resolveModel(initial);
                 const key = model
                     ? buildCacheKey(model, selected.voice.voiceId, selected.voice.style, cleanText(selected.text))
                     : '';
@@ -216,6 +218,18 @@ export function createSheet({ state, audio, onError, onSettingsChange }) {
                     blob = await audio.getBlob(selected, request.signal);
                 }
                 if (request.signal.aborted) return;
+                const latest = state.settings();
+                const currentModel = resolveModel(latest);
+                if (currentModel !== model) {
+                    status.textContent = currentModel
+                        ? 'เปลี่ยนโมเดลแล้ว · แตะส่งออกอีกครั้ง'
+                        : 'ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ';
+                    return;
+                }
+                if (latest.apiKey !== apiKey) {
+                    status.textContent = 'เปลี่ยน API Key แล้ว · แตะส่งออกอีกครั้ง';
+                    return;
+                }
                 prepared = { key, blob };
                 status.textContent = '';
                 if (!await exportWav(prepared.blob, clip.speaker) && !request.signal.aborted) {
