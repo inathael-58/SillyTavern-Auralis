@@ -3,15 +3,9 @@
     --aur-r-card: 12px;
     --aur-r-ctl: 6px;
     --aur-r-tag: 4px;
-    --aur-surface: var(--aur-p-surface2, Canvas);
+    --aur-surface: var(--aur-p-surface, Canvas);
     --aur-fg: var(--aur-p-fg, CanvasText);
     --aur-line: var(--aur-p-line, GrayText);
-}
-
-@supports (color: rgb(from red r g b)) {
-    html.aur-pal {
-        --aur-surface: rgb(from var(--aur-p-surface) r g b);
-    }
 }
 
 html.aur-pal :is(#aur_settings, #aur_sheet) {
@@ -53,6 +47,7 @@ body.aur-disabled .aur-btn,
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
+    touch-action: manipulation;
     transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
@@ -60,8 +55,12 @@ body.aur-disabled .aur-btn,
     opacity: 1;
 }
 
-:is(.aur-btn, .aur-voice-option)[data-aur-status="playing"] {
+.aur-btn[data-aur-status="playing"] {
     color: var(--aur-p-accent, Highlight);
+}
+
+#aur_sheet .aur-voice-option[data-aur-status="playing"] {
+    color: var(--aur-p-accent-text, Highlight);
 }
 
 :is(.aur-btn, .aur-voice-option)[data-aur-status="error"] > i {
@@ -208,6 +207,17 @@ body.aur-disabled .aur-btn,
     flex: 1 1 0;
 }
 
+.aur-field > .menu_button {
+    flex: 0 0 auto;
+    width: auto;
+}
+
+.aur-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
 .aur-settings :is(input.text_pole, select, textarea) {
     box-sizing: border-box;
     max-width: 100%;
@@ -215,6 +225,11 @@ body.aur-disabled .aur-btn,
     border-radius: var(--aur-r-ctl);
     background: var(--aur-p-surface2, Canvas);
     color: var(--aur-fg);
+}
+
+.aur-settings :is(input, textarea)::placeholder {
+    color: var(--aur-p-muted);
+    opacity: 1;
 }
 
 .aur-settings .aur-card {
@@ -225,7 +240,7 @@ body.aur-disabled .aur-btn,
     padding: 0.4rem;
     border: 1px solid var(--aur-line);
     border-radius: var(--aur-r-card);
-    background: var(--aur-surface);
+    background: var(--aur-p-surface2, Canvas);
 }
 
 .aur-voice-id {
@@ -255,7 +270,7 @@ body.reduced-motion .aur-btn {
     transition: none;
 }
 
-body.reduced-motion .aur-btn .fa-spin {
+body.reduced-motion :is(.aur-btn, .aur-voice-option) .fa-spin {
     animation-duration: 2s;
 }
 
@@ -264,7 +279,7 @@ body.reduced-motion .aur-btn .fa-spin {
         transition: none;
     }
 
-    .aur-btn .fa-spin {
+    :is(.aur-btn, .aur-voice-option) .fa-spin {
         animation-duration: 2s;
     }
 }

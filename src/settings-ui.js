@@ -6,6 +6,13 @@ function action(text, handler, icon) {
     return control;
 }
 
+function actions(...controls) {
+    const group = document.createElement('div');
+    group.className = 'aur-actions';
+    group.append(...controls);
+    return group;
+}
+
 function statusLine() {
     const status = document.createElement('div');
     status.className = 'aur-status';
@@ -67,12 +74,14 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
     const sample = { voiceId: 'Charon', style: '' };
 
     function test(voice, status, control) {
-        status.textContent = 'กำลังทดสอบเสียง';
         audio.play({ text: 'สวัสดี', voice }, {
             target: control,
             setStatus(value) {
-                if (value === 'idle') status.textContent = '';
+                if (value === 'loading') status.textContent = 'กำลังทดสอบเสียง';
                 if (value === 'playing') status.textContent = 'ทดสอบสำเร็จ';
+                if (value === 'idle' && status.textContent === 'กำลังทดสอบเสียง') {
+                    status.textContent = 'หยุดทดสอบเสียงแล้ว';
+                }
             },
             onError(error) { status.textContent = error.message; },
         });
@@ -111,6 +120,7 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
             if (name === 'cacheAudio' && !checked) audio.clearCache();
             state.save();
             update();
+            if (name === 'defaultEnabledForNewBots') refreshBot();
         });
     }
 
@@ -133,7 +143,8 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
             id.className = 'aur-voice-id';
             id.textContent = id.title = voice.voiceId;
             const status = statusLine();
-            card.append(label, id, action('ทดสอบ', event => test(voice, status, event.currentTarget)),
+            card.append(label, id, actions(
+                action('ทดสอบ', event => test(voice, status, event.currentTarget)),
                 action('แก้ไข', () => editVoice(voice)), action('ลบ', () => {
                     const index = data.voices.indexOf(voice);
                     if (index < 0) return;
@@ -148,7 +159,7 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
                     state.save();
                     renderLibrary();
                     refreshBot();
-                }), status);
+                })), status);
             library.append(card);
         }
         library.append(action('เพิ่มเสียง', () => editVoice(), 'fa-plus'));
@@ -166,7 +177,7 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
         save.type = 'submit';
         const status = statusLine();
         form.append(row('ชื่อเรียก', label), row('Voice ID หรือชื่อเสียง', id), row('Style เริ่มต้น', style),
-            save, action('ยกเลิก', () => form.remove()), status);
+            actions(save, action('ยกเลิก', () => form.remove())), status);
         form.addEventListener('submit', event => {
             event.preventDefault();
             const values = { label: label.value.trim(), voiceId: id.value.trim(), style: style.value.trim() };
@@ -187,7 +198,8 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
     const mapping = part('mapping');
 
     function refreshBot() {
-        const bot = state.bot();
+        const key = state.currentBot();
+        const bot = state.bot(key);
         enabled.checked = !!bot?.enabled;
         enabled.disabled = !bot;
         mapping.replaceChildren();
@@ -199,8 +211,7 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
         for (const [name, title] of [['narratorVoice', 'เสียง Narrator'], ['characterVoice', 'เสียงตัวละครหลัก']]) {
             const select = voiceSelect(data.voices, bot[name]);
             select.addEventListener('change', () => {
-                bot[name] = select.value;
-                state.save();
+                state.updateBot(key, entry => { entry[name] = select.value; });
             });
             mapping.append(row(title, select));
         }
@@ -222,17 +233,13 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
                     status.textContent = 'กรอกชื่อตัวละคร';
                     return;
                 }
-                if (previous !== next && Object.hasOwn(bot.voiceMap, next)) {
-                    status.textContent = 'มีชื่อตัวละครนี้แล้ว';
-                    return;
-                }
-                if (previous && previous !== next) delete bot.voiceMap[previous];
-                Object.defineProperty(bot.voiceMap, next, {
-                    value: select.value, enumerable: true, configurable: true, writable: true,
+                const saved = state.updateBot(key, entry => {
+                    if (previous !== next && Object.hasOwn(entry.voiceMap, next)) return false;
+                    if (previous && previous !== next) delete entry.voiceMap[previous];
+                    entry.voiceMap = { ...entry.voiceMap, [next]: select.value };
                 });
-                previous = next;
-                status.textContent = '';
-                state.save();
+                if (saved) previous = next;
+                status.textContent = saved ? '' : 'มีชื่อตัวละครนี้แล้ว';
             }
             name.addEventListener('change', save);
             select.addEventListener('change', save);
@@ -240,8 +247,7 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
             fields.className = 'aur-field';
             fields.append(name, select, action('ลบ', () => {
                 if (previous) {
-                    delete bot.voiceMap[previous];
-                    state.save();
+                    state.updateBot(key, entry => { delete entry.voiceMap[previous]; });
                 }
                 item.remove();
             }));

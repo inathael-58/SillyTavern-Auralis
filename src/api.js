@@ -51,7 +51,12 @@ export async function synthesize({ apiKey, text, voiceId, style, signal }) {
         if (error.name === 'AbortError') throw error;
         throw new Error('เชื่อมต่อ Gemini ไม่สำเร็จ · ตรวจอินเทอร์เน็ตแล้วลองใหม่');
     }
-    if (!response.ok) throw httpError(response.status);
+    if (!response.ok) {
+        const body = await response.text().catch(() => '');
+        const snippet = body.replaceAll(apiKey.trim(), '[redacted]').replace(/\s+/g, ' ').trim().slice(0, 240);
+        console.warn('[Auralis] API error', response.status, snippet);
+        throw httpError(response.status);
+    }
     let result;
     try {
         result = await response.json();

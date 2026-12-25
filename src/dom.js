@@ -62,7 +62,7 @@ function bindPress(control, tap, longPress) {
     });
 }
 
-const EXCLUDED = '.aur-btn, [hidden], [aria-hidden="true"], script, style, hud, code, pre, think, details:not([open])';
+const EXCLUDED = '.aur-btn, [hidden], [aria-hidden="true"], script, style, hud, code, pre, think, details:not([open]), iframe, svg, table, template, noscript';
 
 function readable(node, omitQuotes = false) {
     const clone = node.cloneNode(true);
@@ -77,7 +77,10 @@ export function createChatControls({ state, getContext, play, open }) {
     popup.hidden = true;
     document.body.append(popup);
     let selectionClip;
+    let selectionRange;
     let selectionPressed = false;
+    let positionFrame;
+    const popupBusy = () => ['loading', 'playing'].includes(popup.dataset.aurStatus);
 
     function clip(text, speakerInput) {
         const bot = state.bot();
@@ -86,11 +89,18 @@ export function createChatControls({ state, getContext, play, open }) {
     }
 
     function connect(control, getClip) {
+        const setStatus = status => {
+            setButtonStatus(control, status);
+            if (control === popup) updateSelection();
+        };
         const handle = action => {
             const selected = getClip();
-            if (selected) action(selected, control);
+            if (selected) action(selected, control, setStatus);
         };
-        bindPress(control, () => handle(play), () => handle(open));
+        bindPress(control, () => handle(play), () => {
+            handle(open);
+            if (control === popup) finishSelectionPress();
+        });
     }
 
     function quoteClip(quote) {
@@ -130,30 +140,71 @@ export function createChatControls({ state, getContext, play, open }) {
         if (!quote && target.lastChild !== control) target.append(control);
     }
 
-    function refresh() {
+    function refresh(mesId) {
         if (!state.bot()?.enabled) {
             hideSelection();
             return;
         }
+        const scoped = mesId != null;
+        const root = scoped ? document.querySelector('.mes[mesid="' + CSS.escape(String(mesId)) + '"]') : document;
+        if (!root) return;
         const settings = state.settings();
-        for (const quote of document.querySelectorAll('.mes_text q')) {
+        for (const quote of root.querySelectorAll('.mes_text q')) {
             inject(quote, 'quote', settings.showQuoteButtons && !quote.closest(EXCLUDED));
         }
-        for (const paragraph of document.querySelectorAll('.mes_text p')) {
-            inject(paragraph, 'narr', settings.showNarrationButtons && !paragraph.closest(EXCLUDED) && !!readable(paragraph, true));
+        for (const paragraph of root.querySelectorAll('.mes_text p')) {
+            const hasButton = controls.get(paragraph)?.parentElement === paragraph;
+            const enabled = settings.showNarrationButtons && !paragraph.closest(EXCLUDED)
+                && (hasButton || !!readable(paragraph, true));
+            inject(paragraph, 'narr', enabled);
         }
-        updateSelection();
+        if (!scoped) updateSelection();
     }
 
     function hideSelection() {
         popup.hidden = true;
-        selectionClip = undefined;
+        selectionClip = selectionRange = undefined;
+        selectionPressed = false;
+    }
+
+    function positionSelection() {
+        positionFrame = undefined;
+        if (!selectionRange) return;
+        const rect = selectionRange.getBoundingClientRect();
+        const viewport = window.visualViewport;
+        const left = viewport?.offsetLeft ?? 0;
+        const top = viewport?.offsetTop ?? 0;
+        const right = left + (viewport?.width ?? window.innerWidth);
+        const bottom = top + (viewport?.height ?? window.innerHeight);
+        if (!selectionPressed && !popupBusy() && (rect.bottom < top || rect.top > bottom)) {
+            popup.hidden = true;
+            return;
+        }
+        popup.hidden = false;
+        const width = popup.offsetWidth;
+        const height = popup.offsetHeight;
+        const below = rect.bottom + 8;
+        const y = below + height <= bottom ? below : rect.top - height - 8;
+        popup.style.left = Math.max(left + 8, Math.min(rect.left, right - width - 8)) + 'px';
+        popup.style.top = Math.max(top + 8, Math.min(y, bottom - height)) + 'px';
+    }
+
+    function schedulePosition() {
+        if (!selectionRange || positionFrame !== undefined) return;
+        positionFrame = window.requestAnimationFrame(positionSelection);
     }
 
     function updateSelection() {
-        if (selectionPressed) return;
+        if (!state.bot()?.enabled || !state.settings().showSelectionPopup) {
+            hideSelection();
+            return;
+        }
+        if (selectionPressed || popupBusy()) {
+            schedulePosition();
+            return;
+        }
         const selection = window.getSelection();
-        if (!state.bot()?.enabled || !state.settings().showSelectionPopup || !selection?.rangeCount || selection.isCollapsed) {
+        if (!selection?.rangeCount || selection.isCollapsed) {
             hideSelection();
             return;
         }
@@ -169,39 +220,34 @@ export function createChatControls({ state, getContext, play, open }) {
             hideSelection();
             return;
         }
-        const rect = range.getBoundingClientRect();
-        const viewport = window.visualViewport;
-        const left = viewport?.offsetLeft ?? 0;
-        const top = viewport?.offsetTop ?? 0;
-        const right = left + (viewport?.width ?? window.innerWidth);
-        const bottom = top + (viewport?.height ?? window.innerHeight);
-        if (rect.bottom < top || rect.top > bottom) {
-            hideSelection();
-            return;
-        }
-        popup.hidden = false;
-        popup.style.left = Math.max(left + 8, Math.min(rect.left, right - popup.offsetWidth - 8)) + 'px';
-        popup.style.top = Math.max(top + 8, rect.top - popup.offsetHeight - 8) + 'px';
+        selectionRange = range.cloneRange();
+        schedulePosition();
+    }
+
+    function finishSelectionPress() {
+        if (!selectionPressed) return;
+        selectionPressed = false;
+        updateSelection();
     }
 
     popup.addEventListener('pointerdown', event => {
+        if (!event.isPrimary || event.button !== 0) return;
         selectionPressed = true;
         event.preventDefault();
     });
-    for (const type of ['pointerup', 'pointercancel']) {
-        window.addEventListener(type, () => {
-            if (!selectionPressed) return;
-            setTimeout(() => {
-                selectionPressed = false;
-                updateSelection();
-            }, 0);
-        });
+    function finishOutsidePopup(event) {
+        if (event.isPrimary && !popup.contains(event.target)) finishSelectionPress();
     }
+
+    window.addEventListener('pointerdown', finishOutsidePopup);
+    window.addEventListener('pointerup', finishOutsidePopup);
+    window.addEventListener('pointercancel', finishSelectionPress);
     connect(popup, () => selectionClip);
+    popup.addEventListener('click', finishSelectionPress);
     document.addEventListener('selectionchange', updateSelection);
-    window.addEventListener('scroll', updateSelection, { capture: true, passive: true });
-    window.visualViewport?.addEventListener('resize', updateSelection);
-    window.visualViewport?.addEventListener('scroll', updateSelection);
+    window.addEventListener('scroll', schedulePosition, { capture: true, passive: true });
+    window.visualViewport?.addEventListener('resize', schedulePosition);
+    window.visualViewport?.addEventListener('scroll', schedulePosition);
 
     return { refresh, hideSelection };
 }

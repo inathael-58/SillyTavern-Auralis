@@ -20,7 +20,7 @@ export function createState(getContext) {
     function currentBot() {
         const context = getContext();
         if (!context.getCurrentChatId?.()) return null;
-        if (context.groupId != null) return 'group:' + context.groupId;
+        if (context.groupId) return 'group:' + context.groupId;
         const character = context.characters?.[context.characterId];
         if (character) return 'character:' + (character.avatar || context.characterId);
         return null;
@@ -29,20 +29,27 @@ export function createState(getContext) {
     function bot(key = currentBot()) {
         if (!key) return null;
         const data = settings();
-        const entry = data.bots[key] ??= {};
-        if (entry.enabled == null) {
-            entry.enabled = data.defaultEnabledForNewBots;
-            save();
-        }
-        entry.narratorVoice ??= '';
-        entry.characterVoice ??= '';
-        entry.voiceMap ??= {};
-        return entry;
+        const entry = data.bots[key];
+        return {
+            enabled: entry?.enabled ?? data.defaultEnabledForNewBots,
+            narratorVoice: entry?.narratorVoice ?? '',
+            characterVoice: entry?.characterVoice ?? '',
+            voiceMap: { ...entry?.voiceMap },
+        };
+    }
+
+    function updateBot(key, change) {
+        const entry = bot(key);
+        if (!entry || change(entry) === false) return false;
+        const { bots } = settings();
+        bots[key] = { ...bots[key], ...entry };
+        save();
+        return true;
     }
 
     function save() {
         getContext().saveSettingsDebounced();
     }
 
-    return { settings, currentBot, bot, save };
+    return { settings, currentBot, bot, updateBot, save };
 }

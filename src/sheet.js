@@ -86,10 +86,15 @@ export function createSheet({ state, audio, onError }) {
             download.disabled = true;
             status.textContent = '';
             try {
-                const blob = prepared ?? audio.cachedBlob(selected) ?? await audio.getBlob(selected, request.signal);
+                let blob = prepared ?? audio.cachedBlob(selected);
+                if (!blob) {
+                    status.textContent = 'กำลังเตรียมไฟล์เสียง...';
+                    blob = await audio.getBlob(selected, request.signal);
+                }
                 if (request.signal.aborted) return;
                 prepared = blob;
-                if (!await exportWav(prepared, clip.speaker)) {
+                status.textContent = '';
+                if (!await exportWav(prepared, clip.speaker) && !request.signal.aborted) {
                     status.textContent = 'ไฟล์พร้อมแล้ว · แตะส่งออกอีกครั้งเพื่อเปิดเมนูแชร์';
                 }
             } catch (error) {

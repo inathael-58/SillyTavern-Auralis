@@ -1,7 +1,7 @@
 import { createDiagnostics } from './diagnostics.js';
 import { installThemePalette } from './theme-palette.js';
 import { createAudio } from './src/audio.js';
-import { button, createChatControls, setButtonStatus } from './src/dom.js';
+import { createChatControls } from './src/dom.js';
 import { mountSettings } from './src/settings-ui.js';
 import { createSheet } from './src/sheet.js';
 import { createState } from './src/state.js';
@@ -57,14 +57,14 @@ function init() {
     const controls = createChatControls({
         state,
         getContext,
-        play(clip, target) {
+        play(clip, target, setStatus) {
             if (!clip.voice) {
                 toast(NO_VOICE);
                 return;
             }
             audio.play(clip, {
                 target,
-                setStatus: status => setButtonStatus(target, status),
+                setStatus,
                 onError: error => diagnostics.reportError('เล่นเสียงไม่ได้', error),
             });
         },
@@ -74,11 +74,22 @@ function init() {
         },
     });
 
-    const wand = button('', 'fa-volume-high', 'list-group-item flex-container flexGap5');
+    const wand = document.createElement('div');
     wand.id = 'aur_wand';
+    wand.className = 'list-group-item flex-container flexGap5';
+    wand.setAttribute('role', 'button');
+    wand.tabIndex = 0;
+    const wandIcon = document.createElement('i');
+    wandIcon.className = 'fa-solid fa-volume-high';
+    wandIcon.setAttribute('aria-hidden', 'true');
     const wandLabel = document.createElement('span');
-    wand.append(wandLabel);
+    wand.append(wandIcon, wandLabel);
     wand.addEventListener('click', () => setEnabled(!state.bot()?.enabled));
+    wand.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        if (!event.repeat) wand.click();
+    });
     const menu = document.querySelector('#extensionsMenu');
     menu?.append(wand);
 
@@ -97,13 +108,12 @@ function init() {
     const settings = host && mountSettings({ host, state, audio, diagnostics, version: VERSION, update, setEnabled });
 
     function setEnabled(enabled) {
-        const bot = state.bot();
-        if (!bot) {
+        const key = state.currentBot();
+        if (!key) {
             toast('เปิดแชทเพื่อเปิดใช้งาน Auralis');
             return '';
         }
-        bot.enabled = enabled;
-        state.save();
+        state.updateBot(key, bot => { bot.enabled = enabled; });
         update();
         settings?.refreshBot();
         return enabled ? 'เปิด Auralis แล้ว' : 'ปิด Auralis แล้ว';
@@ -111,7 +121,7 @@ function init() {
 
     const eventTypes = context.eventTypes ?? context.event_types ?? {};
     for (const name of ['CHARACTER_MESSAGE_RENDERED', 'MESSAGE_UPDATED']) {
-        if (eventTypes[name]) context.eventSource?.on(eventTypes[name], controls.refresh);
+        if (eventTypes[name]) context.eventSource?.on(eventTypes[name], mesId => controls.refresh(mesId));
     }
     if (eventTypes.CHAT_CHANGED) {
         context.eventSource?.on(eventTypes.CHAT_CHANGED, () => {
