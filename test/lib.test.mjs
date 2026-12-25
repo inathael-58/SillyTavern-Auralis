@@ -5,17 +5,66 @@ import {
     DEFAULT_MODEL,
     buildCacheKey,
     cleanText,
+    extractMessageSegments,
     isGemini25Model,
     isVoiceDesignId,
     normalizePlaybackRate,
     resolveModel,
     resolveSpeaker,
+    stitchWavBuffers,
     wavFilename,
 } from '../src/lib.js';
 
 const voices = ['first', 'npc', 'author', 'main', 'narrator'].map(id => ({ id }));
 const bot = { narratorVoice: 'narrator', characterVoice: 'main', voiceMap: { มีนา: 'npc', อาร์ต: 'author' } };
 const resolve = input => resolveSpeaker({ bot, voices, ...input });
+
+function textNode(value) {
+    return { nodeType: 3, textContent: value };
+}
+
+function el(tag, attrs = {}, children = []) {
+    return {
+        nodeType: 1,
+        tagName: tag.toUpperCase(),
+        className: attrs.class ?? '',
+        hidden: attrs.hidden === true,
+        attributes: attrs,
+        childNodes: children.map(child => (typeof child === 'string' ? textNode(child) : child)),
+    };
+}
+
+function makeWav(pcmBytes, { sampleRate = 24000, channels = 1, bitsPerSample = 16, extraChunk = null } = {}) {
+    const blockAlign = channels * (bitsPerSample / 8);
+    const extraBytes = extraChunk ? 8 + extraChunk.data.length + (extraChunk.data.length & 1) : 0;
+    const buffer = new ArrayBuffer(44 + extraBytes + pcmBytes.length);
+    const view = new DataView(buffer);
+    const out = new Uint8Array(buffer);
+    const write = (offset, text) => {
+        for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+    };
+    write(0, 'RIFF');
+    view.setUint32(4, 36 + extraBytes + pcmBytes.length, true);
+    write(8, 'WAVEfmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, channels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * blockAlign, true);
+    view.setUint16(32, blockAlign, true);
+    view.setUint16(34, bitsPerSample, true);
+    let offset = 36;
+    if (extraChunk) {
+        write(offset, extraChunk.id);
+        view.setUint32(offset + 4, extraChunk.data.length, true);
+        out.set(extraChunk.data, offset + 8);
+        offset += extraBytes;
+    }
+    write(offset, 'data');
+    view.setUint32(offset + 4, pcmBytes.length, true);
+    out.set(pcmBytes, offset + 8);
+    return buffer;
+}
 
 test('cleans markup and emphasis while preserving Thai text and punctuation', () => {
     const text = '**สวัสดี** _มีนา_ \x60ไปกันเถอะ\x60!\n\t<hud>ซ่อน</hud> <code>secret</code> <!-- secret --> \x60\x60\x60js\nsecret\n\x60\x60\x60';
@@ -43,6 +92,76 @@ test('uses the narrator voice for narration regardless of author or nearby names
         speaker: 'Narrator', voice: voices[4],
     });
     assert.equal(resolve({ narration: true, bot: { ...bot, narratorVoice: '' } }).voice, voices[0]);
+});
+
+test('extractMessageSegments preserves reading order, speaker rules, and EXCLUDED filters', () => {
+    const root = el('div', { class: 'mes_text' }, [
+        el('think', {}, ['ห้ามอ่านความคิด']),
+        el('details', {}, [el('p', {}, ['ซ่อนใน details ปิด'])]),
+        el('details', { open: '' }, [el('p', {}, ['เปิดอยู่จึงอ่านได้'])]),
+        el('p', {}, [
+            'มีนาหันมายิ้ม ',
+            el('span', { 'data-speaker': 'มีนา' }, [el('q', {}, ['สวัสดีค่ะ', el('br'), 'พี่'])]),
+            ' ก่อนเงียบไป',
+            el('button', { class: 'aur-btn' }, ['อ่าน']),
+        ]),
+        el('p', {}, [
+            'มีนา: ',
+            el('q', {}, ['ไปกันเถอะ']),
+        ]),
+        el('p', {}, [
+            el('q', {}, ['ประโยคของคนส่ง']),
+            el('span', { 'aria-hidden': 'true' }, ['ซ่อนไว้']),
+            el('div', { hidden: true }, ['ซ่อนอีกอัน']),
+            el('table', {}, ['ตาราง']),
+        ]),
+    ]);
+
+    const segments = extractMessageSegments(root, { author: 'อาร์ต', bot, voices });
+    assert.deepEqual(segments, [
+        { kind: 'narr', text: 'เปิดอยู่จึงอ่านได้', speaker: 'Narrator', voice: voices[4] },
+        { kind: 'narr', text: 'มีนาหันมายิ้ม', speaker: 'Narrator', voice: voices[4] },
+        { kind: 'quote', text: 'สวัสดีค่ะ พี่', speaker: 'มีนา', voice: voices[1] },
+        { kind: 'narr', text: 'ก่อนเงียบไป', speaker: 'Narrator', voice: voices[4] },
+        { kind: 'narr', text: 'มีนา:', speaker: 'Narrator', voice: voices[4] },
+        { kind: 'quote', text: 'ไปกันเถอะ', speaker: 'มีนา', voice: voices[1] },
+        { kind: 'quote', text: 'ประโยคของคนส่ง', speaker: 'อาร์ต', voice: voices[2] },
+    ]);
+
+    assert.deepEqual(extractMessageSegments(el('div', {}, [el('hud', {}, ['สถานะ'])]), { bot, voices }), []);
+});
+
+test('stitchWavBuffers joins PCM WAV buffers with a silence gap and supports extra RIFF chunks', async () => {
+    const first = makeWav([1, 2, 3, 4], { sampleRate: 1000, extraChunk: { id: 'JUNK', data: [9, 8, 7] } });
+    const second = makeWav([5, 6, 7, 8], { sampleRate: 1000 });
+
+    const stitched = stitchWavBuffers([first, second], 10);
+    assert.equal(stitched.type, 'audio/wav');
+    const out = new Uint8Array(await stitched.arrayBuffer());
+    const view = new DataView(out.buffer);
+    const expectedGapBytes = 10 * 2; // 10ms at 1000 Hz, mono 16-bit
+    assert.equal(String.fromCharCode(...out.slice(0, 4)), 'RIFF');
+    assert.equal(String.fromCharCode(...out.slice(8, 12)), 'WAVE');
+    assert.equal(view.getUint32(24, true), 1000);
+    assert.equal(view.getUint32(40, true), 4 + expectedGapBytes + 4);
+    assert.deepEqual(Array.from(out.slice(44, 48)), [1, 2, 3, 4]);
+    assert.deepEqual(Array.from(out.slice(48, 48 + expectedGapBytes)), new Array(expectedGapBytes).fill(0));
+    assert.deepEqual(Array.from(out.slice(48 + expectedGapBytes)), [5, 6, 7, 8]);
+
+    // Single clip emits standard 44-byte WAV with no silence appended.
+    const single = stitchWavBuffers([first], 180);
+    const singleBytes = new Uint8Array(await single.arrayBuffer());
+    assert.equal(singleBytes.byteLength, 48);
+    assert.deepEqual(Array.from(singleBytes.slice(44)), [1, 2, 3, 4]);
+});
+
+test('stitchWavBuffers rejects empty input, non-WAV buffers, and mismatched audio formats', () => {
+    assert.throws(() => stitchWavBuffers([]), /ไม่มีไฟล์เสียงสำหรับรวม/);
+    assert.throws(() => stitchWavBuffers([Uint8Array.from([0x49, 0x44, 0x33, 0x03])]), /ไม่ใช่รูปแบบ WAV PCM/);
+
+    const rate24k = makeWav([1, 2, 3, 4], { sampleRate: 24000 });
+    const rate16k = makeWav([5, 6, 7, 8], { sampleRate: 16000 });
+    assert.throws(() => stitchWavBuffers([rate24k, rate16k]), /รูปแบบเสียงของคลิปไม่ตรงกัน/);
 });
 
 test('includes model, voice, style, and cleaned text in collision-safe cache keys', () => {

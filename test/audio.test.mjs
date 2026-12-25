@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createAudio } from '../src/audio.js';
 import { CUSTOM_MODEL_VALUE, DEFAULT_MODEL } from '../src/lib.js';
 
-function createAudioHarness(t) {
+function createAudioHarness(t, { fetchImpl } = {}) {
     const originalDocument = globalThis.document;
     const originalFetch = globalThis.fetch;
     const listeners = new Map();
@@ -23,6 +23,11 @@ function createAudioHarness(t) {
         addEventListener(type, fn) {
             listeners.set(type, fn);
         },
+        emitEnded() {
+            this.ended = true;
+            listeners.get('ended')?.();
+            this.ended = false;
+        },
         play() {
             return Promise.resolve();
         },
@@ -38,7 +43,9 @@ function createAudioHarness(t) {
         body: { append() {} },
     };
     globalThis.fetch = async (url, options) => {
-        fetchCalls.push({ url: String(url), body: JSON.parse(options.body) });
+        const entry = { url: String(url), body: JSON.parse(options.body), signal: options.signal };
+        fetchCalls.push(entry);
+        if (fetchImpl) return fetchImpl(entry, fetchCalls.length - 1);
         return {
             ok: true,
             status: 200,
@@ -153,4 +160,114 @@ test('re-clicking the same preview button replays immediately when style changes
     playClip('กระซิบ');
     assert.equal(fetchCalls.length, 2);
     assert.equal(statuses.at(-1), 'idle');
+});
+
+test('playQueue plays segments sequentially, prefetches next clip, and skips without double-fetching', async t => {
+    const deferred = [];
+    const sampleAudio = Buffer.from([0x10, 0x00, 0x20, 0x00]).toString('base64');
+    const { player, fetchCalls } = createAudioHarness(t, {
+        fetchImpl: entry => new Promise((resolve, reject) => {
+            entry.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+            deferred.push(() => resolve({
+                ok: true,
+                status: 200,
+                async json() {
+                    return { outputs: [{ type: 'audio', data: sampleAudio, mime_type: 'audio/L16;codec=pcm;rate=24000' }] };
+                },
+            }));
+        }),
+    });
+    const settings = {
+        apiKey: 'secret-key',
+        model: DEFAULT_MODEL,
+        customModel: '',
+        playbackRate: 1,
+        cacheAudio: true,
+    };
+    const audio = createAudio(() => settings);
+    const segments = [
+        { kind: 'narr', text: 'ท่อนหนึ่ง', speaker: 'Narrator', voice: { voiceId: 'Charon', style: '' } },
+        { kind: 'quote', text: 'ท่อนสอง', speaker: 'มีนา', voice: { voiceId: 'Kore', style: 'นุ่มนวล' } },
+        { kind: 'narr', text: 'ท่อนสาม', speaker: 'Narrator', voice: { voiceId: 'Charon', style: '' } },
+    ];
+    const events = [];
+    const endedReasons = [];
+    const target = {};
+
+    assert.equal(audio.playQueue(segments, {
+        target,
+        onProgress: progress => events.push(`${progress.index}:${progress.status}:${progress.speaker}`),
+        onEnd: ({ reason }) => endedReasons.push(reason),
+        onError: error => { throw error; },
+    }), true);
+    assert.equal(audio.isQueueActive(), true);
+    assert.equal(fetchCalls.length, 1);
+
+    // Resolve segment 0 -> starts playing and immediately prefetches segment 1.
+    deferred[0]();
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(fetchCalls.length, 2);
+    assert.equal(fetchCalls[1].body.input[0].content[0].text, 'ท่อนสอง');
+    assert.equal(events.at(-1), '0:playing:Narrator');
+
+    // Skip to segment 1 while prefetch is still in flight -> must reuse prefetch without issuing a 3rd call.
+    assert.equal(audio.skipNext(), true);
+    assert.equal(fetchCalls.length, 2);
+    assert.equal(events.at(-1), '1:loading:มีนา');
+
+    // Resolve segment 1 -> starts playing and prefetches segment 2.
+    deferred[1]();
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(fetchCalls.length, 3);
+    assert.equal(fetchCalls[2].body.input[0].content[0].text, 'ท่อนสาม');
+    assert.equal(events.at(-1), '1:playing:มีนา');
+
+    // Stop while segment 2 is prefetching -> aborts prefetch controller cleanly.
+    const prefetchSignal = fetchCalls[2].signal;
+    audio.stop();
+    assert.equal(prefetchSignal.aborted, true);
+    assert.equal(audio.isQueueActive(), false);
+    assert.deepEqual(endedReasons, ['stop']);
+
+    // Playing through to natural end triggers onEnd({ reason: 'ended' }).
+    const twoSegments = segments.slice(0, 2);
+    assert.equal(audio.playQueue(twoSegments, {
+        target,
+        onEnd: ({ reason }) => endedReasons.push(reason),
+        onError: error => { throw error; },
+    }), true);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    player.emitEnded();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    player.emitEnded();
+    assert.equal(audio.isQueueActive(), false);
+    assert.deepEqual(endedReasons, ['stop', 'ended']);
+});
+
+test('getQueueBlobs reuses active queue blobs even when cacheAudio is off and fetches only missing clips', async t => {
+    const { fetchCalls } = createAudioHarness(t);
+    const settings = {
+        apiKey: 'secret-key',
+        model: DEFAULT_MODEL,
+        customModel: '',
+        playbackRate: 1,
+        cacheAudio: false,
+    };
+    const audio = createAudio(() => settings);
+    const segments = [
+        { kind: 'narr', text: 'หนึ่ง', speaker: 'Narrator', voice: { voiceId: 'Charon', style: '' } },
+        { kind: 'quote', text: 'สอง', speaker: 'มีนา', voice: { voiceId: 'Kore', style: '' } },
+        { kind: 'narr', text: 'สาม', speaker: 'Narrator', voice: { voiceId: 'Charon', style: '' } },
+    ];
+
+    audio.playQueue(segments, { target: {}, onError: error => { throw error; } });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    // Segment 0 played + segment 1 prefetched = 2 fetches so far.
+    assert.equal(fetchCalls.length, 2);
+
+    const { blobs } = await audio.getQueueBlobs(segments);
+    assert.equal(blobs.length, 3);
+    // Only segment 2 needed a new fetch!
+    assert.equal(fetchCalls.length, 3);
+    assert.equal(fetchCalls[2].body.input[0].content[0].text, 'สาม');
 });

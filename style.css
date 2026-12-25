@@ -8,7 +8,7 @@
     --aur-line: var(--aur-p-line, GrayText);
 }
 
-html.aur-pal :is(#aur_settings, #aur_sheet) {
+html.aur-pal :is(#aur_settings, #aur_sheet, #aur_player) {
     --SmartThemeBodyColor: var(--aur-p-fg);
     --SmartThemeEmColor: var(--aur-p-em);
     --SmartThemeUnderlineColor: var(--aur-p-underline);
@@ -23,8 +23,10 @@ html.aur-pal :is(#aur_settings, #aur_sheet) {
 body.aur-disabled .aur-btn,
 .aur-btn[hidden],
 #aur_sheet[hidden],
+#aur_player[hidden],
 .aur-settings [hidden],
-#aur_sheet [hidden] {
+#aur_sheet [hidden],
+#aur_player [hidden] {
     display: none;
 }
 
@@ -53,6 +55,10 @@ body.aur-disabled .aur-btn,
     transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
+.aur-btn.aur-btn-mes {
+    margin-inline-start: 0;
+}
+
 .aur-btn:is(:hover, :focus-visible, [data-aur-status]:not([data-aur-status="idle"])) {
     opacity: 1;
 }
@@ -79,6 +85,66 @@ body.aur-disabled .aur-btn,
     background: var(--aur-surface);
     color: var(--aur-fg);
     opacity: 1;
+}
+
+#aur_player {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    z-index: 10030;
+    box-sizing: border-box;
+    width: min(calc(100% - 16px), 36rem);
+    min-width: 0;
+    max-width: 100%;
+    margin-inline: auto;
+    padding: 0.55rem 0.7rem;
+    border: 1px solid var(--aur-line);
+    border-radius: var(--aur-r-card);
+    background: var(--aur-surface);
+    color: var(--aur-fg);
+    overflow-wrap: anywhere;
+}
+
+.aur-player-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
+    margin-bottom: 0.45rem;
+}
+
+.aur-player-icon {
+    flex: 0 0 auto;
+    color: var(--aur-p-accent-text, Highlight);
+}
+
+.aur-player-speaker {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+}
+
+.aur-player-progress {
+    flex: 0 0 auto;
+    font-size: 0.9em;
+    color: var(--aur-p-muted, GrayText);
+    font-variant-numeric: tabular-nums;
+}
+
+.aur-player-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+#aur_player .menu_button {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0.4rem 0.7rem;
 }
 
 #aur_sheet {
@@ -172,7 +238,7 @@ body.aur-disabled .aur-btn,
     margin-top: 0.75rem;
 }
 
-:is(.aur-settings, #aur_sheet) .menu_button {
+:is(.aur-settings, #aur_sheet, #aur_player) .menu_button {
     box-sizing: border-box;
     min-width: 0;
     max-width: 100%;
@@ -200,7 +266,7 @@ body.aur-disabled .aur-btn,
     color: var(--aur-p-on-accent, HighlightText);
 }
 
-#aur_sheet .aur-primary {
+:is(#aur_sheet, #aur_player) .aur-primary {
     min-height: 44px;
     background: var(--aur-p-accent, Highlight);
     color: var(--aur-p-on-accent, HighlightText);
@@ -208,6 +274,7 @@ body.aur-disabled .aur-btn,
 
 .aur-primary > i,
 .aur-voice-option > i,
+#aur_player .menu_button > i,
 .aur-settings .menu_button > i {
     margin-inline-end: 0.35em;
 }
@@ -363,7 +430,7 @@ body.reduced-motion .aur-btn {
     transition: none;
 }
 
-body.reduced-motion :is(.aur-btn, .aur-voice-option) .fa-spin {
+body.reduced-motion :is(.aur-btn, .aur-voice-option, #aur_player) .fa-spin {
     animation-duration: 2s;
 }
 
@@ -372,7 +439,7 @@ body.reduced-motion :is(.aur-btn, .aur-voice-option) .fa-spin {
         transition: none;
     }
 
-    :is(.aur-btn, .aur-voice-option) .fa-spin {
+    :is(.aur-btn, .aur-voice-option, #aur_player) .fa-spin {
         animation-duration: 2s;
     }
 }

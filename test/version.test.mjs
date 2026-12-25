@@ -35,10 +35,10 @@ test('model selector option labels stay within 20 chars for iPhone WebKit', () =
 });
 
 test('isNewerVersion compares semver strings accurately', () => {
-    assert.equal(isNewerVersion('0.2.0', '0.1.2'), true);
+    assert.equal(isNewerVersion('0.2.1', '0.2.0'), true);
     assert.equal(isNewerVersion('0.10.0', '0.2.9'), true);
-    assert.equal(isNewerVersion('v0.2.0', '0.1.9'), true);
-    assert.equal(isNewerVersion('0.2.0', '0.2.0'), false);
-    assert.equal(isNewerVersion('0.1.2', '0.2.0'), false);
-    assert.equal(isNewerVersion('', '0.2.0'), false);
+    assert.equal(isNewerVersion('v0.2.1', '0.2.0'), true);
+    assert.equal(isNewerVersion('0.2.1', '0.2.1'), false);
+    assert.equal(isNewerVersion('0.2.0', '0.2.1'), false);
+    assert.equal(isNewerVersion('', '0.2.1'), false);
 });
