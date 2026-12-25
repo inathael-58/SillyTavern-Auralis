@@ -28,6 +28,13 @@ test('manifest.json version matches VERSION in index.js and all reload FILES exi
     }
 });
 
+test('index.js subscribes to character, user, and updated message render events', () => {
+    const indexSrc = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    for (const eventName of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED']) {
+        assert.ok(indexSrc.includes(`'${eventName}'`), 'Missing message event subscription: ' + eventName);
+    }
+});
+
 test('model selector option labels stay within 20 chars for iPhone WebKit', () => {
     for (const option of TTS_MODELS) {
         assert.ok(Array.from(option.label).length <= 20, 'Option label too long: ' + option.label);
@@ -35,10 +42,10 @@ test('model selector option labels stay within 20 chars for iPhone WebKit', () =
 });
 
 test('isNewerVersion compares semver strings accurately', () => {
-    assert.equal(isNewerVersion('0.2.0', '0.1.2'), true);
+    assert.equal(isNewerVersion('0.2.1', '0.2.0'), true);
     assert.equal(isNewerVersion('0.10.0', '0.2.9'), true);
-    assert.equal(isNewerVersion('v0.2.0', '0.1.9'), true);
-    assert.equal(isNewerVersion('0.2.0', '0.2.0'), false);
-    assert.equal(isNewerVersion('0.1.2', '0.2.0'), false);
-    assert.equal(isNewerVersion('', '0.2.0'), false);
+    assert.equal(isNewerVersion('v0.2.1', '0.2.0'), true);
+    assert.equal(isNewerVersion('0.2.1', '0.2.1'), false);
+    assert.equal(isNewerVersion('0.2.0', '0.2.1'), false);
+    assert.equal(isNewerVersion('', '0.2.1'), false);
 });

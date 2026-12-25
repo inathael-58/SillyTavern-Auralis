@@ -1,4 +1,13 @@
-import { cleanText, resolveSpeaker } from './lib.js';
+import { exportWav } from './audio.js';
+import {
+    cleanText,
+    extractMessageSegments,
+    extractQuotePreceding,
+    extractQuoteSpeaker,
+    resolveModel,
+    resolveSpeaker,
+    stitchWavBuffers,
+} from './lib.js';
 
 const ICONS = {
     idle: 'fa-volume-high',
@@ -23,7 +32,8 @@ export function button(label, icon, className = '') {
 
 export function setButtonStatus(control, status) {
     control.dataset.aurStatus = status;
-    control.querySelector('i').className = 'fa-solid ' + ICONS[status];
+    const icon = status === 'idle' ? (control.dataset.aurIdleIcon || ICONS.idle) : ICONS[status];
+    control.querySelector('i').className = 'fa-solid ' + icon;
     control.setAttribute('aria-busy', String(status === 'loading'));
     control.setAttribute('aria-pressed', String(status === 'playing'));
 }
@@ -71,7 +81,264 @@ function readable(node, omitQuotes = false) {
     return cleanText(clone.textContent);
 }
 
-export function createChatControls({ state, getContext, play, open }) {
+export function createMiniPlayer({ state, audio }) {
+    const bar = document.createElement('aside');
+    bar.id = 'aur_player';
+    bar.className = 'aur-player';
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', 'ตัวเล่นข้อความ Auralis');
+    bar.hidden = true;
+
+    const meta = document.createElement('div');
+    meta.className = 'aur-player-meta';
+    const icon = document.createElement('i');
+    icon.className = 'fa-solid fa-volume-high aur-player-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    const speakerEl = document.createElement('span');
+    speakerEl.className = 'aur-player-speaker';
+    const progressEl = document.createElement('span');
+    progressEl.className = 'aur-player-progress';
+    meta.append(icon, speakerEl, progressEl);
+
+    const skipBtn = button('ข้าม', 'fa-forward-step', 'menu_button aur-player-skip');
+    const stopBtn = button('หยุด', 'fa-stop', 'menu_button aur-player-stop');
+    const exportBtn = button('ส่งออก (.wav)', 'fa-download', 'menu_button aur-primary aur-player-export');
+
+    const actions = document.createElement('div');
+    actions.className = 'aur-player-actions';
+    actions.append(skipBtn, stopBtn, exportBtn);
+
+    const status = document.createElement('p');
+    status.className = 'aur-status';
+    status.setAttribute('role', 'status');
+
+    bar.append(meta, actions, status);
+    document.body.append(bar);
+
+    let session;
+    let exportRequest;
+    let prepared;
+    let awaitingShare = false;
+    let finished = false;
+    let positionFrame;
+    let sendFormObserver;
+    let observedSendForm = null;
+
+    function disconnectSendFormObserver() {
+        sendFormObserver?.disconnect();
+        observedSendForm = null;
+    }
+
+    function observeSendForm(sendForm) {
+        if (bar.hidden) {
+            disconnectSendFormObserver();
+            return;
+        }
+        const target = sendForm ?? null;
+        if (target === observedSendForm) return;
+        disconnectSendFormObserver();
+        if (!target || typeof globalThis.ResizeObserver !== 'function') return;
+        sendFormObserver ??= new globalThis.ResizeObserver(() => schedulePosition());
+        sendFormObserver.observe(target);
+        observedSendForm = target;
+    }
+
+    function position() {
+        positionFrame = undefined;
+        if (bar.hidden) return;
+        const sendForm = document.querySelector?.('#send_form');
+        observeSendForm(sendForm);
+        const rect = sendForm?.getBoundingClientRect?.();
+        const viewportHeight = globalThis.window?.visualViewport?.height ?? globalThis.window?.innerHeight ?? 0;
+        let bottomOffset = 8;
+        if (rect && rect.height > 0 && viewportHeight > 0 && rect.top < viewportHeight && rect.bottom > 0) {
+            const aboveForm = Math.round(viewportHeight - rect.top + 8);
+            if (aboveForm > 8 && aboveForm < viewportHeight - 80) bottomOffset = aboveForm;
+        }
+        bar.style.bottom = `max(${bottomOffset}px, env(safe-area-inset-bottom))`;
+    }
+
+    function schedulePosition() {
+        if (bar.hidden || positionFrame !== undefined) return;
+        const raf = globalThis.window?.requestAnimationFrame;
+        if (typeof raf === 'function') {
+            let ran = false;
+            const id = raf(() => {
+                ran = true;
+                position();
+            });
+            if (!ran) positionFrame = id;
+        } else {
+            position();
+        }
+    }
+
+    function sessionExportKey(currentSession, model, apiKey) {
+        return JSON.stringify([
+            model,
+            apiKey,
+            currentSession.segments.map(segment => [
+                segment.voice?.voiceId ?? '',
+                segment.voice?.style ?? '',
+                cleanText(segment.text),
+            ]),
+        ]);
+    }
+
+    function hide() {
+        exportRequest?.abort();
+        exportRequest = undefined;
+        session = undefined;
+        prepared = undefined;
+        awaitingShare = false;
+        finished = false;
+        exportBtn.disabled = false;
+        status.textContent = '';
+        bar.hidden = true;
+        if (positionFrame !== undefined) {
+            globalThis.window?.cancelAnimationFrame?.(positionFrame);
+            positionFrame = undefined;
+        }
+        disconnectSendFormObserver();
+    }
+
+    function setProgress({ index = 0, total = 0, speaker = '', status: stateName = 'playing' }) {
+        speakerEl.textContent = speaker || session?.speaker || 'Narrator';
+        progressEl.textContent = total > 0 ? (index + 1) + '/' + total : '';
+        icon.className = 'fa-solid aur-player-icon ' + (stateName === 'loading' ? 'fa-spinner fa-spin' : 'fa-volume-high');
+        skipBtn.disabled = finished || index >= total - 1;
+    }
+
+    function show(nextSession) {
+        exportRequest?.abort();
+        exportRequest = undefined;
+        session = nextSession;
+        prepared = undefined;
+        awaitingShare = false;
+        finished = false;
+        exportBtn.disabled = false;
+        status.textContent = '';
+        bar.hidden = false;
+        setProgress({
+            index: 0,
+            total: nextSession.segments.length,
+            speaker: nextSession.segments[0]?.speaker || nextSession.speaker,
+            status: 'loading',
+        });
+        schedulePosition();
+    }
+
+    function onQueueEnd({ reason } = {}) {
+        if (reason === 'ended' && (exportRequest || awaitingShare)) {
+            finished = true;
+            skipBtn.disabled = true;
+            icon.className = 'fa-solid aur-player-icon fa-check';
+            return;
+        }
+        hide();
+    }
+
+    skipBtn.addEventListener('click', () => {
+        if (!finished) audio.skipNext();
+    });
+
+    stopBtn.addEventListener('click', () => {
+        audio.stop();
+        hide();
+    });
+
+    exportBtn.addEventListener('click', async () => {
+        if (!session) return;
+        const activeSession = session;
+        const request = new AbortController();
+        exportRequest = request;
+        exportBtn.disabled = true;
+        status.textContent = '';
+
+        const initial = state.settings();
+        const apiKey = initial.apiKey;
+        const model = resolveModel(initial);
+        const connectionUnchanged = () => {
+            const latest = state.settings();
+            const currentModel = resolveModel(latest);
+            if (currentModel !== model) {
+                status.textContent = currentModel
+                    ? 'เปลี่ยนโมเดลแล้ว · แตะส่งออกอีกครั้ง'
+                    : 'ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ';
+                return false;
+            }
+            if (latest.apiKey !== apiKey) {
+                status.textContent = 'เปลี่ยน API Key แล้ว · แตะส่งออกอีกครั้ง';
+                return false;
+            }
+            return true;
+        };
+
+        try {
+            if (!model) throw new Error('ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ');
+            const key = sessionExportKey(activeSession, model, apiKey);
+            if (prepared?.key !== key) prepared = undefined;
+
+            if (!prepared) {
+                const { blobs } = await audio.getQueueBlobs(activeSession.segments, {
+                    signal: request.signal,
+                    onProgress({ index, total }) {
+                        if (!request.signal.aborted) {
+                            status.textContent = 'กำลังเตรียมไฟล์เสียง (' + (index + 1) + '/' + total + ')...';
+                        }
+                    },
+                });
+                if (request.signal.aborted || session !== activeSession) return;
+                if (!connectionUnchanged()) return;
+                const buffers = await Promise.all(blobs.map(blob => blob.arrayBuffer()));
+                if (request.signal.aborted || session !== activeSession) return;
+                if (!connectionUnchanged()) return;
+                const stitched = stitchWavBuffers(buffers, 180);
+                prepared = { key, blob: stitched };
+            }
+
+            if (!connectionUnchanged()) return;
+            status.textContent = '';
+            const shared = await exportWav(prepared.blob, activeSession.speaker || 'message');
+            if (request.signal.aborted || session !== activeSession) return;
+            if (!shared) {
+                awaitingShare = true;
+                status.textContent = 'ไฟล์พร้อมแล้ว · แตะส่งออกอีกครั้งเพื่อเปิดเมนูแชร์';
+            } else {
+                awaitingShare = false;
+                if (finished) hide();
+            }
+        } catch (error) {
+            if (request.signal.aborted || session !== activeSession) return;
+            if (error?.name === 'AbortError') {
+                if (connectionUnchanged()) status.textContent = '';
+                return;
+            }
+            status.textContent = error.message;
+        } finally {
+            if (exportRequest === request) {
+                exportRequest = undefined;
+                exportBtn.disabled = false;
+            }
+        }
+    });
+
+    bar.addEventListener('touchstart', () => {}, { passive: true });
+    globalThis.window?.addEventListener?.('resize', schedulePosition);
+    globalThis.window?.visualViewport?.addEventListener?.('resize', schedulePosition);
+    globalThis.window?.visualViewport?.addEventListener?.('scroll', schedulePosition);
+
+    return {
+        element: bar,
+        show,
+        hide,
+        setProgress,
+        onQueueEnd,
+        isVisible: () => !bar.hidden,
+    };
+}
+
+export function createChatControls({ state, getContext, play, playMessage, open }) {
     const controls = new WeakMap();
     const popup = button('อ่าน', ICONS.idle, 'aur-btn aur-selection');
     popup.hidden = true;
@@ -105,18 +372,11 @@ export function createChatControls({ state, getContext, play, open }) {
 
     function quoteClip(quote) {
         const message = quote.closest('.mes');
+        const mesText = quote.closest('.mes_text');
         const id = message?.getAttribute('mesid');
-        const paragraph = quote.closest('p');
-        let preceding;
-        if (paragraph) {
-            const range = document.createRange();
-            range.selectNodeContents(paragraph);
-            range.setEndBefore(quote);
-            preceding = readable(range.cloneContents(), true);
-        }
         return clip(readable(quote), {
-            explicit: quote.closest('[data-speaker]')?.getAttribute('data-speaker'),
-            preceding,
+            explicit: extractQuoteSpeaker(quote, mesText),
+            preceding: extractQuotePreceding(quote, mesText),
             author: id != null ? getContext().chat?.[id]?.name ?? message.getAttribute('ch_name') : undefined,
         });
     }
@@ -140,6 +400,46 @@ export function createChatControls({ state, getContext, play, open }) {
         if (!quote && target.lastChild !== control) target.append(control);
     }
 
+    function injectMessageButton(message) {
+        const extraButtons = message.querySelector('.extraMesButtons');
+        const mesText = message.querySelector('.mes_text');
+        const existing = controls.get(message);
+        if (!extraButtons || !mesText) {
+            existing?.remove();
+            controls.delete(message);
+            return;
+        }
+        const control = existing ?? button('', 'fa-headphones', 'mes_button aur-btn aur-btn-mes');
+        if (!existing) {
+            controls.set(message, control);
+            control.dataset.aurIdleIcon = 'fa-headphones';
+            control.setAttribute('aria-label', 'ฟังทั้งข้อความ');
+            control.title = 'ฟังทั้งข้อความ';
+            setButtonStatus(control, 'idle');
+            control.addEventListener('click', event => {
+                event.preventDefault();
+                event.stopPropagation();
+                const bot = state.bot();
+                if (!bot?.enabled) return;
+                const id = message.getAttribute('mesid');
+                const author = id != null
+                    ? getContext().chat?.[id]?.name ?? message.getAttribute('ch_name')
+                    : message.getAttribute('ch_name');
+                const segments = extractMessageSegments(message.querySelector('.mes_text'), {
+                    author,
+                    bot,
+                    voices: state.settings().voices,
+                });
+                playMessage?.(
+                    { segments, speaker: author || 'message', mesId: id },
+                    control,
+                    status => setButtonStatus(control, status),
+                );
+            });
+        }
+        if (control.parentElement !== extraButtons) extraButtons.append(control);
+    }
+
     function refresh(mesId) {
         if (!state.bot()?.enabled) {
             hideSelection();
@@ -149,6 +449,10 @@ export function createChatControls({ state, getContext, play, open }) {
         const root = scoped ? document.querySelector('.mes[mesid="' + CSS.escape(String(mesId)) + '"]') : document;
         if (!root) return;
         const settings = state.settings();
+        const messages = scoped ? [root] : Array.from(root.querySelectorAll('.mes'));
+        for (const message of messages) {
+            injectMessageButton(message);
+        }
         for (const quote of root.querySelectorAll('.mes_text q')) {
             inject(quote, 'quote', settings.showQuoteButtons && !quote.closest(EXCLUDED));
         }

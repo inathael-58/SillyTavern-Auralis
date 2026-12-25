@@ -1,13 +1,13 @@
 import { createDiagnostics } from './diagnostics.js';
 import { installThemePalette } from './theme-palette.js';
 import { createAudio } from './src/audio.js';
-import { createChatControls } from './src/dom.js';
+import { createChatControls, createMiniPlayer } from './src/dom.js';
 import { isNewerVersion, resolveModel } from './src/lib.js';
 import { mountSettings } from './src/settings-ui.js';
 import { createSheet } from './src/sheet.js';
 import { createState } from './src/state.js';
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const BASE_URL = new URL('.', import.meta.url);
 const FILES = [
     'manifest.json',
@@ -24,6 +24,7 @@ const FILES = [
     'src/state.js',
 ];
 const NO_VOICE = 'ยังไม่มีเสียงในคลัง · เพิ่มเสียงในหน้าตั้งค่า Auralis';
+const NO_TEXT = 'ไม่มีข้อความให้อ่าน';
 
 function init() {
     const getContext = () => globalThis.SillyTavern.getContext();
@@ -43,6 +44,7 @@ function init() {
         onError: (where, error) => diagnostics.reportError(where, error),
         onSettingsChange: () => settings?.refreshControls(),
     });
+    const miniPlayer = createMiniPlayer({ state, audio });
     const diagnostics = createDiagnostics({
         name: 'Auralis',
         version: VERSION,
@@ -63,6 +65,7 @@ function init() {
                 'apiKeySet=' + !!current.apiKey,
                 'model=' + (resolveModel(current) || 'unset'),
                 'rate=' + current.playbackRate,
+                'queue=' + (audio.isQueueActive() ? 'active' : 'idle'),
                 'voices=' + current.voices.length,
                 'cache=' + current.cacheAudio,
                 'quote=' + current.showQuoteButtons,
@@ -137,11 +140,35 @@ function init() {
                     toast(NO_VOICE);
                     return;
                 }
+                miniPlayer.hide();
                 audio.play(clip, {
                     target,
                     setStatus,
                     onError: error => diagnostics.reportError('เล่นเสียงไม่ได้', error),
                 });
+            },
+            playMessage(message, target, setStatus) {
+                if (!message?.segments?.length) {
+                    toast(NO_TEXT);
+                    return;
+                }
+                if (!message.segments.every(segment => segment.voice)) {
+                    toast(NO_VOICE);
+                    return;
+                }
+                const started = audio.playQueue(message.segments, {
+                    target,
+                    setStatus,
+                    onProgress: progress => miniPlayer.setProgress(progress),
+                    onEnd: info => miniPlayer.onQueueEnd(info),
+                    onError: error => diagnostics.reportError('เล่นเสียงทั้งข้อความไม่ได้', error),
+                });
+                if (started) {
+                    miniPlayer.show({
+                        segments: message.segments,
+                        speaker: message.speaker,
+                    });
+                }
             },
             open(clip, target) {
                 if (clip.voice) sheet.open(clip, target);
@@ -174,6 +201,7 @@ function init() {
             document.body.classList.toggle('aur-disabled', !enabled);
             if (!enabled) {
                 audio.stop();
+                miniPlayer.hide();
                 sheet.close();
             }
             controls.refresh();
@@ -205,12 +233,13 @@ function init() {
         }
 
         const eventTypes = context.eventTypes ?? context.event_types ?? {};
-        for (const name of ['CHARACTER_MESSAGE_RENDERED', 'MESSAGE_UPDATED']) {
+        for (const name of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED']) {
             if (eventTypes[name]) context.eventSource?.on(eventTypes[name], mesId => controls.refresh(mesId));
         }
         if (eventTypes.CHAT_CHANGED) {
             context.eventSource?.on(eventTypes.CHAT_CHANGED, () => {
                 audio.stop();
+                miniPlayer.hide();
                 sheet.close();
                 controls.hideSelection();
                 update();
