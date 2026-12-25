@@ -214,6 +214,8 @@ function createDomHarness(t) {
     const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     const shared = [];
     const observers = [];
+    const pendingFrames = new Map();
+    let nextFrameId = 1;
     let isActive = false;
     let sendFormRect = { top: 680, bottom: 740, height: 60 };
     const sendForm = { getBoundingClientRect: () => sendFormRect };
@@ -258,7 +260,19 @@ function createDomHarness(t) {
         visualViewport: { height: 740, width: 390, offsetLeft: 0, offsetTop: 0, addEventListener() {} },
         addEventListener() {},
         getSelection: () => ({ rangeCount: 0, isCollapsed: true }),
-        requestAnimationFrame: fn => { fn(); return 1; },
+        requestAnimationFrame: fn => {
+            const id = nextFrameId++;
+            pendingFrames.set(id, fn);
+            queueMicrotask(() => {
+                if (!pendingFrames.has(id)) return;
+                pendingFrames.delete(id);
+                fn();
+            });
+            return id;
+        },
+        cancelAnimationFrame: id => {
+            pendingFrames.delete(id);
+        },
     };
     Object.defineProperty(globalThis, 'navigator', {
         configurable: true,
@@ -275,6 +289,7 @@ function createDomHarness(t) {
     });
 
     t.after(() => {
+        pendingFrames.clear();
         globalThis.document = originalDocument;
         globalThis.window = originalWindow;
         globalThis.ResizeObserver = originalResizeObserver;
@@ -287,13 +302,14 @@ function createDomHarness(t) {
         shared,
         sendForm,
         observers,
+        flushFrames: () => new Promise(resolve => setTimeout(resolve, 0)),
         setSendFormRect: rect => { sendFormRect = rect; },
         setUserActivation: value => { isActive = value; },
     };
 }
 
 test('mini-player positions above #send_form, stitches WAV export, and retains share button on iOS second tap', async t => {
-    const { shared, setUserActivation } = createDomHarness(t);
+    const { shared, flushFrames, setUserActivation } = createDomHarness(t);
     const settings = { apiKey: 'key', model: DEFAULT_MODEL, customModel: '' };
     const segments = [
         { kind: 'narr', text: 'หนึ่ง', speaker: 'Narrator', voice: { voiceId: 'Charon', style: '' } },
@@ -312,6 +328,7 @@ test('mini-player positions above #send_form, stitches WAV export, and retains s
 
     const player = createMiniPlayer({ state: { settings: () => settings }, audio });
     player.show({ segments, speaker: 'มีนา' });
+    await flushFrames();
     assert.equal(player.isVisible(), true);
     assert.equal(player.element.style.bottom, 'max(68px, env(safe-area-inset-bottom))');
     assert.equal(player.element.querySelector('.aur-player-progress').textContent, '1/2');
@@ -348,8 +365,8 @@ test('mini-player positions above #send_form, stitches WAV export, and retains s
     assert.equal(String.fromCharCode(...bytes.slice(8, 12)), 'WAVE');
 });
 
-test('mini-player repositions via ResizeObserver when #send_form grows and disconnects on hide', t => {
-    const { sendForm, observers, setSendFormRect } = createDomHarness(t);
+test('mini-player repositions via ResizeObserver when #send_form grows and disconnects on hide', async t => {
+    const { sendForm, observers, flushFrames, setSendFormRect } = createDomHarness(t);
     const settings = { apiKey: 'key', model: DEFAULT_MODEL, customModel: '' };
     const segments = [
         { kind: 'narr', text: 'หนึ่ง', speaker: 'Narrator', voice: { voiceId: 'Charon', style: '' } },
@@ -358,6 +375,7 @@ test('mini-player repositions via ResizeObserver when #send_form grows and disco
 
     const player = createMiniPlayer({ state: { settings: () => settings }, audio });
     player.show({ segments, speaker: 'Narrator' });
+    await flushFrames();
     assert.equal(player.element.style.bottom, 'max(68px, env(safe-area-inset-bottom))');
     assert.equal(observers.length, 1);
     assert.equal(observers[0].targets.has(sendForm), true);
@@ -365,10 +383,55 @@ test('mini-player repositions via ResizeObserver when #send_form grows and disco
     // #send_form grows from 60px to 140px with unchanged viewport height.
     setSendFormRect({ top: 600, bottom: 740, height: 140 });
     observers[0].trigger();
+    await flushFrames();
     assert.equal(player.element.style.bottom, 'max(148px, env(safe-area-inset-bottom))');
 
     player.hide();
     assert.equal(observers[0].targets.size, 0);
+});
+
+test('mini-player updates or clears export status when export is externally aborted after queue end', async t => {
+    createDomHarness(t);
+    const settings = { apiKey: 'key', model: DEFAULT_MODEL, customModel: '' };
+    const segments = [
+        { kind: 'narr', text: 'หนึ่ง', speaker: 'Narrator', voice: { voiceId: 'Charon', style: '' } },
+    ];
+    let rejectBlobs;
+    const audio = {
+        skipNext() {},
+        stop() {
+            rejectBlobs?.(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+        },
+        getQueueBlobs(_segments, { onProgress } = {}) {
+            onProgress?.({ index: 0, total: 1 });
+            return new Promise((_resolve, reject) => { rejectBlobs = reject; });
+        },
+    };
+
+    const player = createMiniPlayer({ state: { settings: () => settings }, audio });
+    player.show({ segments, speaker: 'Narrator' });
+    const exportBtn = player.element.querySelector('.aur-player-export');
+    const status = player.element.querySelector('.aur-status');
+
+    // Start export, let queue finish naturally, then change model and call audio.stop() as settings-ui does.
+    const firstExport = exportBtn.click();
+    assert.match(status.textContent, /กำลังเตรียมไฟล์เสียง/);
+    player.onQueueEnd({ reason: 'ended' });
+    settings.model = 'gemini-2.5-flash-preview-tts';
+    audio.stop();
+    await firstExport;
+
+    assert.equal(exportBtn.disabled, false);
+    assert.match(status.textContent, /เปลี่ยนโมเดลแล้ว/);
+
+    // External abort without settings change clears stale preparing message.
+    const secondExport = exportBtn.click();
+    assert.match(status.textContent, /กำลังเตรียมไฟล์เสียง/);
+    audio.stop();
+    await secondExport;
+
+    assert.equal(exportBtn.disabled, false);
+    assert.equal(status.textContent, '');
 });
 
 test('mini-player export discards stitched output if model changes mid-flight or during blob.arrayBuffer()', async t => {

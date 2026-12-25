@@ -162,7 +162,12 @@ export function createMiniPlayer({ state, audio }) {
         if (bar.hidden || positionFrame !== undefined) return;
         const raf = globalThis.window?.requestAnimationFrame;
         if (typeof raf === 'function') {
-            positionFrame = raf(position);
+            let ran = false;
+            const id = raf(() => {
+                ran = true;
+                position();
+            });
+            if (!ran) positionFrame = id;
         } else {
             position();
         }
@@ -190,6 +195,10 @@ export function createMiniPlayer({ state, audio }) {
         exportBtn.disabled = false;
         status.textContent = '';
         bar.hidden = true;
+        if (positionFrame !== undefined) {
+            globalThis.window?.cancelAnimationFrame?.(positionFrame);
+            positionFrame = undefined;
+        }
         disconnectSendFormObserver();
     }
 
@@ -245,29 +254,30 @@ export function createMiniPlayer({ state, audio }) {
         exportRequest = request;
         exportBtn.disabled = true;
         status.textContent = '';
+
+        const initial = state.settings();
+        const apiKey = initial.apiKey;
+        const model = resolveModel(initial);
+        const connectionUnchanged = () => {
+            const latest = state.settings();
+            const currentModel = resolveModel(latest);
+            if (currentModel !== model) {
+                status.textContent = currentModel
+                    ? 'เปลี่ยนโมเดลแล้ว · แตะส่งออกอีกครั้ง'
+                    : 'ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ';
+                return false;
+            }
+            if (latest.apiKey !== apiKey) {
+                status.textContent = 'เปลี่ยน API Key แล้ว · แตะส่งออกอีกครั้ง';
+                return false;
+            }
+            return true;
+        };
+
         try {
-            const initial = state.settings();
-            const apiKey = initial.apiKey;
-            const model = resolveModel(initial);
             if (!model) throw new Error('ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ');
             const key = sessionExportKey(activeSession, model, apiKey);
             if (prepared?.key !== key) prepared = undefined;
-
-            const connectionUnchanged = () => {
-                const latest = state.settings();
-                const currentModel = resolveModel(latest);
-                if (currentModel !== model) {
-                    status.textContent = currentModel
-                        ? 'เปลี่ยนโมเดลแล้ว · แตะส่งออกอีกครั้ง'
-                        : 'ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ';
-                    return false;
-                }
-                if (latest.apiKey !== apiKey) {
-                    status.textContent = 'เปลี่ยน API Key แล้ว · แตะส่งออกอีกครั้ง';
-                    return false;
-                }
-                return true;
-            };
 
             if (!prepared) {
                 const { blobs } = await audio.getQueueBlobs(activeSession.segments, {
@@ -299,7 +309,12 @@ export function createMiniPlayer({ state, audio }) {
                 if (finished) hide();
             }
         } catch (error) {
-            if (!request.signal.aborted && error?.name !== 'AbortError') status.textContent = error.message;
+            if (request.signal.aborted || session !== activeSession) return;
+            if (error?.name === 'AbortError') {
+                if (connectionUnchanged()) status.textContent = '';
+                return;
+            }
+            status.textContent = error.message;
         } finally {
             if (exportRequest === request) {
                 exportRequest = undefined;
