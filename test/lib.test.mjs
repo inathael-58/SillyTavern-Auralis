@@ -13,6 +13,7 @@ import {
     extractQuotePreceding,
     extractQuoteSpeaker,
     extractQuoteText,
+    extractRangeText,
     isGemini25Model,
     isVoiceDesignId,
     normalizePlaybackRate,
@@ -466,6 +467,91 @@ test('masks OOC spanning quote tags and multiple paragraphs before segmentation'
     ]);
     assert.equal(extractQuoteText(partialQuote, partialRoot, { stripOoc: true }), 'เริ่มต้น');
     assert.equal(extractQuoteText(partialQuote, partialRoot, { stripOoc: false }), 'เริ่มต้น ((OOC: กลาง');
+});
+
+test('preserves raw fenced code blocks for cleanText when OOC is present in the same message', () => {
+    const inlineFence = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['ก่อน ```คำในโค้ด``` ((OOC: ข้าม)) หลัง']),
+    ]);
+    assert.deepEqual(
+        extractMessageSegments(inlineFence, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'ก่อน หลัง']],
+    );
+
+    const multilineFence = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['ก่อน ```js', el('br'), 'คำในโค้ด', el('br'), '``` ((OOC: ข้าม)) หลัง']),
+    ]);
+    assert.deepEqual(
+        extractMessageSegments(multilineFence, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'ก่อน หลัง']],
+    );
+
+    const parenInFence = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['ก่อน ```((not ooc``` หลัง ((OOC: จริง))']),
+    ]);
+    assert.deepEqual(
+        extractMessageSegments(parenInFence, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'ก่อน หลัง']],
+    );
+
+    const emphasizedOoc = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['สวัสดี (*OOC:* พัก) (*OOC* ย่อมาจาก Out of Character)']),
+    ]);
+    assert.deepEqual(
+        collectMessageSegments(emphasizedOoc, { stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'สวัสดี (*OOC* ย่อมาจาก Out of Character)'.replace(/\*/g, '')]],
+    );
+});
+
+test('extractRangeText masks selections inside, crossing, or across multi-paragraph OOC blocks', () => {
+    const innerText = textNode('ข้ามบทนี้');
+    const quote = el('q', {}, [innerText]);
+    const crossP = el('p', {}, ['((OOC: ', quote, '))']);
+    const crossRoot = el('div', { class: 'mes_text' }, [crossP]);
+
+    const innerRange = { startContainer: innerText, startOffset: 0, endContainer: innerText, endOffset: innerText.textContent.length };
+    assert.equal(extractRangeText(crossRoot, innerRange, { stripOoc: true }), '');
+    assert.equal(extractRangeText(crossRoot, innerRange, { stripOoc: false }), 'ข้ามบทนี้');
+
+    const elementRange = { startContainer: crossP, startOffset: 1, endContainer: crossP, endOffset: 2 };
+    assert.equal(extractRangeText(crossRoot, elementRange, { stripOoc: true }), '');
+    assert.equal(extractRangeText(crossRoot, elementRange, { stripOoc: false }), 'ข้ามบทนี้');
+
+    const partialNode = textNode('ก่อน ((OOC: กลาง)) หลัง');
+    const partialRoot = el('div', { class: 'mes_text' }, [el('p', {}, [partialNode])]);
+    assert.equal(extractRangeText(partialRoot, {
+        startContainer: partialNode,
+        startOffset: 0,
+        endContainer: partialNode,
+        endOffset: 14,
+    }, { stripOoc: true }), 'ก่อน');
+    assert.equal(extractRangeText(partialRoot, {
+        startContainer: partialNode,
+        startOffset: 12,
+        endContainer: partialNode,
+        endOffset: partialNode.textContent.length,
+    }, { stripOoc: true }), 'หลัง');
+
+    const multiNode2 = textNode('สอง))');
+    const multiRoot = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['((OOC: หนึ่ง']),
+        el('p', {}, [multiNode2]),
+    ]);
+    assert.equal(extractRangeText(multiRoot, {
+        startContainer: multiNode2,
+        startOffset: 0,
+        endContainer: multiNode2,
+        endOffset: 3,
+    }, { stripOoc: true }), '');
+
+    const normalNode = textNode('(เขาถอนหายใจเบาๆ)');
+    const normalRoot = el('div', { class: 'mes_text' }, [el('p', {}, [normalNode])]);
+    assert.equal(extractRangeText(normalRoot, {
+        startContainer: normalNode,
+        startOffset: 1,
+        endContainer: normalNode,
+        endOffset: normalNode.textContent.length - 1,
+    }, { stripOoc: true }), 'เขาถอนหายใจเบาๆ');
 });
 
 test('expandSegments chunks long segments while preserving metadata and skipping pure-OOC entries', () => {

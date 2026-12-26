@@ -15,8 +15,8 @@ export const DEFAULT_MAX_CHUNK_CHARS = 450;
 export const NO_TEXT_ERROR = 'ไม่มีข้อความให้อ่าน';
 export const NO_TEXT_AFTER_OOC_ERROR = 'ไม่มีข้อความให้อ่านหลังข้าม OOC';
 
-const OOC_PAREN_RE = /\(\s*ooc(?=\s*(?:\)|[:：\-–—]))/iy;
-const OOC_BRACKET_RE = /\[\s*ooc(?=\s*(?:\]|[:：\-–—]))/iy;
+const OOC_PAREN_RE = /\(\s*[*_]*ooc[*_]*(?=\s*(?:\)|[:：\-–—]))/iy;
+const OOC_BRACKET_RE = /\[\s*[*_]*ooc[*_]*(?=\s*(?:\]|[:：\-–—]))/iy;
 
 const EXCLUDED_TAGS = new Set([
     'script',
@@ -361,20 +361,52 @@ function childList(node) {
     return [];
 }
 
-function buildOocMask(root) {
+function maskNonProseForOocScan(flat) {
+    const blank = match => ' '.repeat(match.length);
+    return flat
+        .replace(/<!--[\s\S]*?(?:-->|$)/g, blank)
+        .replace(/(?:\x60{3,}|~{3,})[\s\S]*?(?:\x60{3,}|~{3,}|$)/g, blank)
+        .replace(/<(hud|code|pre|script|style|think|hidden|details)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, blank);
+}
+
+function sliceOutsideRanges(raw, nodeStart, localStart, localEnd, ranges) {
+    const start = Math.max(0, Math.min(raw.length, localStart));
+    const end = Math.max(start, Math.min(raw.length, localEnd));
+    if (start === end) return '';
+    if (!ranges?.length) return raw.slice(start, end);
+
+    const absStart = nodeStart + start;
+    const absEnd = nodeStart + end;
+    let pos = absStart;
+    let kept = '';
+    for (let i = 0; i < ranges.length; i++) {
+        const [rStart, rEnd] = ranges[i];
+        if (rEnd <= pos) continue;
+        if (rStart >= absEnd) break;
+        if (rStart > pos) kept += raw.slice(pos - nodeStart, rStart - nodeStart);
+        if (rEnd > pos) pos = rEnd;
+        if (pos >= absEnd) break;
+    }
+    if (pos < absEnd) kept += raw.slice(pos - nodeStart, absEnd - nodeStart);
+    return kept;
+}
+
+function analyzeOocDom(root) {
     const flatParts = [];
     const entries = [];
+    const nodeMap = new Map();
     let offset = 0;
 
     function flatten(node, isRoot = false) {
         if (!node) return;
         if (node.nodeType === 3) {
             const raw = node.textContent ?? node.nodeValue ?? '';
-            const text = raw.replace(/[*_\x60]/g, '');
-            if (text) {
-                entries.push({ node, text, start: offset, end: offset + text.length });
-                flatParts.push(text);
-                offset += text.length;
+            if (raw) {
+                const entry = { node, raw, start: offset, end: offset + raw.length };
+                entries.push(entry);
+                nodeMap.set(node, entry);
+                flatParts.push(raw);
+                offset += raw.length;
             }
             return;
         }
@@ -399,9 +431,16 @@ function buildOocMask(root) {
     }
 
     flatten(root, true);
-    const ranges = findOocRanges(flatParts.join(''));
+    const ranges = findOocRanges(maskNonProseForOocScan(flatParts.join('')));
     if (!ranges.length) return null;
+    return { entries, nodeMap, ranges };
+}
 
+function buildOocMask(root) {
+    const analysis = analyzeOocDom(root);
+    if (!analysis) return null;
+
+    const { entries, ranges } = analysis;
     const mask = new Map();
     let rIdx = 0;
     for (const entry of entries) {
@@ -411,15 +450,96 @@ function buildOocMask(root) {
         let scan = rIdx;
         while (scan < ranges.length && ranges[scan][0] < entry.end) {
             const [rStart, rEnd] = ranges[scan];
-            if (rStart > pos) kept += entry.text.slice(pos - entry.start, rStart - entry.start);
+            if (rStart > pos) kept += entry.raw.slice(pos - entry.start, rStart - entry.start);
             if (rEnd > pos) pos = rEnd;
             if (pos >= entry.end) break;
             scan += 1;
         }
-        if (pos < entry.end) kept += entry.text.slice(pos - entry.start);
+        if (pos < entry.end) kept += entry.raw.slice(pos - entry.start);
         mask.set(entry.node, kept);
     }
     return mask;
+}
+
+export function extractRangeText(root, range, { stripOoc = false } = {}) {
+    if (!root || !range) return '';
+    const { startContainer, startOffset, endContainer, endOffset } = range;
+    if (!startContainer || !endContainer) return '';
+    if (typeof startOffset !== 'number' || typeof endOffset !== 'number') return '';
+    if (startContainer === endContainer && startOffset >= endOffset) return '';
+
+    const analysis = stripOoc ? analyzeOocDom(root) : null;
+    const parts = [];
+    let inRange = false;
+    let done = false;
+
+    function visit(node, excluded, isRoot = false) {
+        if (!node || done) return;
+        const nextExcluded = excluded || (!isRoot && isExcludedElement(node));
+
+        if (node.nodeType === 3) {
+            const raw = node.textContent ?? node.nodeValue ?? '';
+            const isStart = node === startContainer;
+            const isEnd = node === endContainer;
+            if (!inRange && !isStart) {
+                if (isEnd) done = true;
+                return;
+            }
+            const localStart = isStart ? Math.max(0, Math.min(raw.length, startOffset)) : 0;
+            const localEnd = isEnd ? Math.max(localStart, Math.min(raw.length, endOffset)) : raw.length;
+            if (isStart) inRange = true;
+            if (!nextExcluded && localEnd > localStart) {
+                const entry = analysis?.nodeMap.get(node);
+                parts.push(entry
+                    ? sliceOutsideRanges(entry.raw, entry.start, localStart, localEnd, analysis.ranges)
+                    : raw.slice(localStart, localEnd));
+            }
+            if (isEnd) {
+                inRange = false;
+                done = true;
+            }
+            return;
+        }
+
+        if (node.nodeType !== 1) return;
+        const tag = String(node.tagName ?? '').toLowerCase();
+        const isStart = node === startContainer;
+        const isEnd = node === endContainer;
+        const children = childList(node);
+        const startIdx = isStart ? Math.max(0, Math.min(children.length, startOffset)) : -1;
+        const endIdx = isEnd ? Math.max(0, Math.min(children.length, endOffset)) : -1;
+        const isBlock = !isRoot && BLOCK_TAGS.has(tag);
+
+        if (tag === 'br') {
+            if (isStart) inRange = true;
+            if (inRange && !nextExcluded) parts.push(' ');
+            if (isEnd) {
+                inRange = false;
+                done = true;
+            }
+            return;
+        }
+
+        if (isBlock && inRange && !nextExcluded) parts.push(' ');
+
+        for (let idx = 0; idx <= children.length; idx++) {
+            if (isStart && idx === startIdx) inRange = true;
+            if (isEnd && idx === endIdx) {
+                inRange = false;
+                done = true;
+                return;
+            }
+            if (idx < children.length) {
+                visit(children[idx], nextExcluded, false);
+                if (done) return;
+            }
+        }
+
+        if (isBlock && inRange && !nextExcluded) parts.push(' ');
+    }
+
+    visit(root, false, true);
+    return cleanText(parts.join(''));
 }
 
 function collectPlainText(node, parts, mask = null) {

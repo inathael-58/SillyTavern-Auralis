@@ -6,6 +6,7 @@ import {
     extractQuotePreceding,
     extractQuoteSpeaker,
     extractQuoteText,
+    extractRangeText,
     resolveModel,
     resolveSpeaker,
     stitchWavBuffers,
@@ -535,6 +536,22 @@ export function createChatControls({ state, getContext, play, playMessage, open 
         positionFrame = window.requestAnimationFrame(positionSelection);
     }
 
+    function selectionRangeClip(message, range) {
+        const bot = state.bot();
+        if (!bot?.enabled) return null;
+        const stripOoc = !!state.settings().stripOocBlocks;
+        const hasOffsets = typeof range.startOffset === 'number' && typeof range.endOffset === 'number';
+        const raw = hasOffsets
+            ? extractRangeText(message, range, { stripOoc: false })
+            : readable(range.cloneContents(), { stripOoc: false });
+        if (!raw) return null;
+        const text = stripOoc
+            ? (hasOffsets ? extractRangeText(message, range, { stripOoc: true }) : cleanText(raw, { stripOoc: true }))
+            : raw;
+        const resolved = resolveSpeaker({ narration: true, bot, voices: state.settings().voices });
+        return text ? { text, ...resolved } : { text: '', emptyAfterOoc: true, ...resolved };
+    }
+
     function updateSelection() {
         if (!state.bot()?.enabled || !state.settings().showSelectionPopup) {
             hideSelection();
@@ -556,7 +573,7 @@ export function createChatControls({ state, getContext, play, playMessage, open 
             hideSelection();
             return;
         }
-        selectionClip = clip(readable(range.cloneContents(), { stripOoc: false }), { narration: true });
+        selectionClip = selectionRangeClip(message, range);
         if (!selectionClip) {
             hideSelection();
             return;
