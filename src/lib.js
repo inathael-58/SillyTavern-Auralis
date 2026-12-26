@@ -50,36 +50,36 @@ const BLOCK_TAGS = new Set([
 
 function scanBalancedClose(source, start, openChar, closeChar) {
     let depth = 0;
-    let firstClose = -1;
+    let sawClose = false;
     for (let j = start; j < source.length; j++) {
         const ch = source[j];
         if (ch === openChar) {
             depth += 1;
         } else if (ch === closeChar) {
-            if (firstClose === -1) firstClose = j;
-            if (depth === 0) return j + 1;
+            sawClose = true;
+            if (depth === 0) return { end: j + 1, sawClose };
             depth -= 1;
         }
     }
-    return firstClose === -1 ? -1 : firstClose + 1;
+    return { end: -1, sawClose };
 }
 
 function scanDoubleParenClose(source, start) {
     let depth = 0;
-    let firstDoubleClose = -1;
+    let sawClose = false;
     for (let j = start; j < source.length; j++) {
         const ch = source[j];
         if (ch === '(') {
             depth += 1;
         } else if (ch === ')') {
             if (source[j + 1] === ')') {
-                if (firstDoubleClose === -1) firstDoubleClose = j;
-                if (depth === 0) return j + 2;
+                sawClose = true;
+                if (depth === 0) return { end: j + 2, sawClose };
             }
             if (depth > 0) depth -= 1;
         }
     }
-    return firstDoubleClose === -1 ? -1 : firstDoubleClose + 2;
+    return { end: -1, sawClose };
 }
 
 function joinAfterRemoval(left, right) {
@@ -118,23 +118,26 @@ function findOocRanges(source) {
 
         if (ch === '(') {
             if (!noDoubleClose && source[i + 1] === '(') {
-                end = scanDoubleParenClose(source, i + 2);
-                if (end === -1) noDoubleClose = true;
+                const found = scanDoubleParenClose(source, i + 2);
+                end = found.end;
+                if (end === -1 && !found.sawClose) noDoubleClose = true;
             }
             if (end === -1 && !noSingleParenClose) {
                 OOC_PAREN_RE.lastIndex = i;
                 const match = OOC_PAREN_RE.exec(source);
                 if (match) {
-                    end = scanBalancedClose(source, i + match[0].length, '(', ')');
-                    if (end === -1) noSingleParenClose = true;
+                    const found = scanBalancedClose(source, i + match[0].length, '(', ')');
+                    end = found.end;
+                    if (end === -1 && !found.sawClose) noSingleParenClose = true;
                 }
             }
         } else if (ch === '[' && !noBracketClose) {
             OOC_BRACKET_RE.lastIndex = i;
             const match = OOC_BRACKET_RE.exec(source);
             if (match) {
-                end = scanBalancedClose(source, i + match[0].length, '[', ']');
-                if (end === -1) noBracketClose = true;
+                const found = scanBalancedClose(source, i + match[0].length, '[', ']');
+                end = found.end;
+                if (end === -1 && !found.sawClose) noBracketClose = true;
             }
         }
 

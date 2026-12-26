@@ -323,6 +323,45 @@ test('stripOocText removes explicit OOC markers while preserving normal parens, 
     assert.equal(stripOocText('((ไม่ปิดวงเล็บ'), '((ไม่ปิดวงเล็บ');
 });
 
+test('unclosed OOC openers keep earlier text intact and still evaluate later closed blocks separately', () => {
+    const cases = [
+        ['[OOC: ยังไม่จบ', 'ข้อความปกติ', '[OOC: พัก]'],
+        ['(OOC: ยังไม่จบ', 'ข้อความปกติ', '(OOC: พัก)'],
+        ['((ยังไม่จบ', 'ข้อความปกติ', '((พัก))'],
+        ['((OOC: ยังไม่จบ', 'ข้อความปกติ', '((OOC: พัก))'],
+    ];
+
+    for (const [first, middle, last] of cases) {
+        assert.equal(stripOocText(`${first}\n\n${middle}\n\n${last}`), `${first}\n\n${middle}`);
+        const root = el('div', { class: 'mes_text' }, [
+            el('p', {}, [first]),
+            el('p', {}, [middle]),
+            el('p', {}, [last]),
+        ]);
+        assert.deepEqual(
+            extractMessageSegments(root, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+            [['narr', first], ['narr', middle]],
+        );
+    }
+
+    const normalAfterUnclosed = [
+        ['[OOC: ยังไม่จบ', 'ข้อความปกติ', '[ห้องสมุดชั้นสอง]'],
+        ['(OOC: ยังไม่จบ', 'ข้อความปกติ', '(เขาถอนหายใจเบาๆ)'],
+    ];
+    for (const [first, middle, last] of normalAfterUnclosed) {
+        assert.equal(stripOocText(`${first}\n\n${middle}\n\n${last}`), `${first}\n\n${middle}\n\n${last}`);
+        const root = el('div', { class: 'mes_text' }, [
+            el('p', {}, [first]),
+            el('p', {}, [middle]),
+            el('p', {}, [last]),
+        ]);
+        assert.deepEqual(
+            extractMessageSegments(root, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+            [['narr', first], ['narr', middle], ['narr', last]],
+        );
+    }
+});
+
 test('cleanText keeps OOC by default and strips OOC including wrapped HTML/markdown when enabled', () => {
     const sample = 'สวัสดี <em>((OOC: จบ))</em> (*OOC:* ซ่อน) (เขาถอนหายใจเบาๆ)';
     assert.equal(cleanText(sample), 'สวัสดี ((OOC: จบ)) (OOC: ซ่อน) (เขาถอนหายใจเบาๆ)');
