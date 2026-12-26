@@ -201,19 +201,28 @@ export function extractQuotePreceding(quote, root = null) {
     return found ? cleanText(parts.join('')) : '';
 }
 
-export function extractMessageSegments(root, { author, bot, voices = [] } = {}) {
-    if (!root || !bot) return [];
+export function collectMessageSegments(root) {
     const segments = [];
     let narrBuffer = [];
     let blockPreceding = [];
+    let anchorNode;
+    let trailingSpaceNodes = [];
+    let endsWithBreak = false;
 
-    function flushNarration() {
-        if (!narrBuffer.length) return;
+    function flushNarration(beforeQuote = false) {
         const text = cleanText(narrBuffer.join(''));
+        if (text) {
+            segments.push({
+                kind: 'narr',
+                text,
+                anchorNode,
+                trailingSpaceNodes: beforeQuote || endsWithBreak ? trailingSpaceNodes : [],
+            });
+        }
         narrBuffer = [];
-        if (!text) return;
-        const resolved = resolveSpeaker({ narration: true, author, bot, voices });
-        segments.push({ kind: 'narr', text, ...resolved });
+        anchorNode = undefined;
+        trailingSpaceNodes = [];
+        endsWithBreak = false;
     }
 
     function walk(node, inheritedSpeaker, isRoot = false) {
@@ -223,6 +232,13 @@ export function extractMessageSegments(root, { author, bot, voices = [] } = {}) 
             if (value) {
                 narrBuffer.push(value);
                 blockPreceding.push(value);
+                if (value.trim()) {
+                    anchorNode = node;
+                    trailingSpaceNodes = value === value.trimEnd() ? [] : [node];
+                    endsWithBreak = false;
+                } else if (anchorNode && !endsWithBreak) {
+                    trailingSpaceNodes.push(node);
+                }
             }
             return;
         }
@@ -236,23 +252,23 @@ export function extractMessageSegments(root, { author, bot, voices = [] } = {}) 
         if (tag === 'br') {
             narrBuffer.push(' ');
             blockPreceding.push(' ');
+            endsWithBreak = true;
             return;
         }
 
         if (tag === 'q') {
-            flushNarration();
+            flushNarration(true);
             const parts = [];
             for (const child of childList(node)) collectPlainText(child, parts);
             const text = cleanText(parts.join(''));
             if (text) {
-                const resolved = resolveSpeaker({
+                segments.push({
+                    kind: 'quote',
+                    text,
+                    anchorNode: node,
                     explicit: nextSpeaker,
                     preceding: cleanText(blockPreceding.join('')),
-                    author,
-                    bot,
-                    voices,
                 });
-                segments.push({ kind: 'quote', text, ...resolved });
             }
             return;
         }
@@ -268,12 +284,24 @@ export function extractMessageSegments(root, { author, bot, voices = [] } = {}) 
             return;
         }
 
+        const previousAnchor = anchorNode;
         for (const child of childList(node)) walk(child, nextSpeaker, false);
+        // Keep the button outside formatting unless that would move it past a line break.
+        if (!isRoot && !endsWithBreak && anchorNode && anchorNode !== previousAnchor) anchorNode = node;
     }
 
     walk(root, '', true);
     flushNarration();
     return segments;
+}
+
+export function extractMessageSegments(root, { author, bot, voices = [] } = {}) {
+    if (!bot) return [];
+    return collectMessageSegments(root).map(({ kind, text, explicit, preceding }) => ({
+        kind,
+        text,
+        ...resolveSpeaker({ narration: kind === 'narr', explicit, preceding, author, bot, voices }),
+    }));
 }
 
 function toUint8Array(input) {

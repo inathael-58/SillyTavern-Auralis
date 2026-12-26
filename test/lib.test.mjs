@@ -5,6 +5,7 @@ import {
     DEFAULT_MODEL,
     buildCacheKey,
     cleanText,
+    collectMessageSegments,
     extractMessageSegments,
     extractQuotePreceding,
     extractQuoteSpeaker,
@@ -138,6 +139,31 @@ test('extractMessageSegments preserves reading order, speaker rules, and EXCLUDE
     ]);
 
     assert.deepEqual(extractMessageSegments(el('div', {}, [el('hud', {}, ['สถานะ'])]), { bot, voices }), []);
+});
+
+test('collectMessageSegments anchors the last narrated text or inline element around quotes and breaks', () => {
+    const first = textNode('N1 ');
+    const quote = el('q', {}, ['Q1']);
+    const emphasis = el('em', {}, [first, el('br'), quote, ' N2', el('br'), 'N3']);
+    const root = el('div', {}, [el('p', {}, [emphasis])]);
+
+    const segments = collectMessageSegments(root);
+    assert.deepEqual(segments.map(({ kind, text }) => [kind, text]), [
+        ['narr', 'N1'],
+        ['quote', 'Q1'],
+        ['narr', 'N2 N3'],
+    ]);
+    assert.equal(segments[0].anchorNode, first);
+    assert.equal(segments[0].trailingSpaceNodes[0], first);
+    assert.equal(segments[1].anchorNode, quote);
+    assert.equal(segments[2].anchorNode, emphasis);
+});
+
+test('extractMessageSegments reads a multiline narration run as one clip', () => {
+    const root = el('div', {}, [el('p', {}, ['N1', el('br'), 'N2'])]);
+    assert.deepEqual(extractMessageSegments(root, { bot, voices }), [
+        { kind: 'narr', text: 'N1 N2', speaker: 'Narrator', voice: voices[4] },
+    ]);
 });
 
 test('extractQuoteSpeaker walks up past empty data-speaker attributes and stops at root', () => {
