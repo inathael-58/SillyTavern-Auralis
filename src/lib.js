@@ -95,25 +95,17 @@ function findOocRanges(source) {
     }
 
     const hasDoubleParen = hasParen && source.includes('((') && source.includes('))');
-    const doubleMatch = hasDoubleParen ? new Int32Array(n).fill(-1) : null;
-    if (doubleMatch) {
-        const dpStack = [];
-        for (let j = 0; j < n; j++) {
+    const nextDoubleEnd = hasDoubleParen ? new Int32Array(n + 1).fill(-1) : null;
+    if (nextDoubleEnd) {
+        for (let j = n - 1; j >= 0; j--) {
             const ch = source[j];
             if (ch === '(') {
-                if (source[j + 1] === '(') {
-                    dpStack.push(j);
-                    j += 1;
-                } else {
-                    dpStack.push(-1);
-                }
-            } else if (ch === ')' && dpStack.length) {
-                if (dpStack[dpStack.length - 1] === -1) {
-                    dpStack.pop();
-                } else if (source[j + 1] === ')') {
-                    doubleMatch[dpStack.pop()] = j + 2;
-                    j += 1;
-                }
+                const m = parenMatch[j];
+                nextDoubleEnd[j] = m === -1 ? -1 : nextDoubleEnd[m];
+            } else if (ch === ')' && source[j + 1] === ')') {
+                nextDoubleEnd[j] = j + 2;
+            } else {
+                nextDoubleEnd[j] = nextDoubleEnd[j + 1];
             }
         }
     }
@@ -125,14 +117,10 @@ function findOocRanges(source) {
         let end = -1;
 
         if (ch === '(' && parenMatch) {
-            if (source[i + 1] === '(') {
-                if (doubleMatch && doubleMatch[i] !== -1) {
-                    end = doubleMatch[i];
-                } else if (parenMatch[i] !== -1 && parenMatch[i] === parenMatch[i + 1] + 1) {
-                    end = parenMatch[i];
-                }
+            if (nextDoubleEnd && source[i + 1] === '(') {
+                end = nextDoubleEnd[i + 2];
             }
-            if (end === -1 && parenMatch[i] !== -1) {
+            if (end === -1 && parenMatch[i] !== -1 && !(i > 0 && source[i - 1] === '(' && parenMatch[i - 1] === -1)) {
                 OOC_PAREN_RE.lastIndex = i;
                 if (OOC_PAREN_RE.test(source)) end = parenMatch[i];
             }

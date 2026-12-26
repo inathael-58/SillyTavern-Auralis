@@ -394,6 +394,7 @@ test('single-pass OOC matcher preserves ordinary nested parens and stays linear 
 
 test('double-paren OOC preserves inner single closing parens and extractRangeText scales linearly across 8,000 ranges', () => {
     assert.equal(stripOocText('ก่อน ((OOC: 1) พัก 2) เล่นต่อ)) หลัง'), 'ก่อน หลัง');
+    assert.equal(stripOocText('ก่อน ((OOC: 1) ใช้ ((x+1) + (y+2)) ต่อ)) หลัง'), 'ก่อน หลัง');
     const listRoot = el('div', { class: 'mes_text' }, [
         el('p', {}, ['ก่อน ((OOC: 1) พัก 2) เล่นต่อ)) หลัง']),
     ]);
@@ -401,6 +402,18 @@ test('double-paren OOC preserves inner single closing parens and extractRangeTex
         extractMessageSegments(listRoot, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
         [['narr', 'ก่อน หลัง']],
     );
+    const combinedRoot = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['ก่อน ((OOC: 1) ใช้ ((x+1) + (y+2)) ต่อ)) หลัง']),
+    ]);
+    assert.deepEqual(
+        extractMessageSegments(combinedRoot, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'ก่อน หลัง']],
+    );
+    assert.equal(
+        stripOocText('((OOC: ยังไม่จบ\n\nก่อน ((OOC: 1) ใช้ ((x+1) + (y+2)) ต่อ)) หลัง'),
+        '((OOC: ยังไม่จบ\n\nก่อน หลัง',
+    );
+    assert.equal(stripOocText('((OOC: พัก) ต่อ)'), '( ต่อ)');
     assert.equal(stripOocText('((1) ข้อหนึ่ง (ย่อย) 2) ข้อสอง))'), '');
     assert.equal(stripOocText('((ขอพักนะ :) เดี๋ยวมาต่อ))'), '');
     assert.equal(
