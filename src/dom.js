@@ -5,6 +5,8 @@ import {
     extractMessageSegments,
     extractQuotePreceding,
     extractQuoteSpeaker,
+    extractQuoteText,
+    extractRangeText,
     resolveModel,
     resolveSpeaker,
     stitchWavBuffers,
@@ -75,11 +77,11 @@ function bindPress(control, tap, longPress) {
 
 const EXCLUDED = '.aur-btn, [hidden], [aria-hidden="true"], script, style, hud, code, pre, think, details:not([open]), iframe, svg, table, template, noscript';
 
-function readable(node) {
+function readable(node, { stripOoc = false } = {}) {
     const clone = node.cloneNode(true);
     clone.querySelectorAll(EXCLUDED).forEach(element => element.remove());
     clone.querySelectorAll('br').forEach(element => element.replaceWith(' '));
-    return cleanText(clone.textContent);
+    return cleanText(clone.textContent, { stripOoc });
 }
 
 export function createMiniPlayer({ state, audio }) {
@@ -351,10 +353,16 @@ export function createChatControls({ state, getContext, play, playMessage, open 
     let positionFrame;
     const popupBusy = () => ['loading', 'playing'].includes(popup.dataset.aurStatus);
 
-    function clip(text, speakerInput) {
+    function clip(rawText, speakerInput) {
         const bot = state.bot();
-        if (!bot?.enabled || !text) return null;
-        return { text, ...resolveSpeaker({ ...speakerInput, bot, voices: state.settings().voices }) };
+        if (!bot?.enabled || !rawText) return null;
+        const stripOoc = !!state.settings().stripOocBlocks;
+        const raw = cleanText(rawText, { stripOoc: false });
+        if (!raw) return null;
+        const text = stripOoc ? cleanText(raw, { stripOoc: true }) : raw;
+        const resolved = resolveSpeaker({ ...speakerInput, bot, voices: state.settings().voices });
+        if (!text) return { text: '', emptyAfterOoc: true, ...resolved };
+        return { text, ...resolved };
     }
 
     function connect(control, getClip) {
@@ -373,19 +381,28 @@ export function createChatControls({ state, getContext, play, playMessage, open 
     }
 
     function quoteClip(quote) {
+        const bot = state.bot();
+        if (!bot?.enabled) return null;
         const message = quote.closest('.mes');
         const mesText = quote.closest('.mes_text');
         const id = message?.getAttribute('mesid');
-        return clip(readable(quote), {
+        const stripOoc = !!state.settings().stripOocBlocks;
+        const raw = extractQuoteText(quote, mesText, { stripOoc: false });
+        if (!raw) return null;
+        const text = stripOoc ? extractQuoteText(quote, mesText, { stripOoc: true }) : raw;
+        const resolved = resolveSpeaker({
             explicit: extractQuoteSpeaker(quote, mesText),
-            preceding: extractQuotePreceding(quote, mesText),
+            preceding: extractQuotePreceding(quote, mesText, { stripOoc }),
             author: id != null ? getContext().chat?.[id]?.name ?? message.getAttribute('ch_name') : undefined,
+            bot,
+            voices: state.settings().voices,
         });
+        return text ? { text, ...resolved } : { text: '', emptyAfterOoc: true, ...resolved };
     }
 
     function injectInlineButtons(mesText, settings) {
         // Segment the original DOM before inserting buttons or splitting text nodes.
-        const segments = mesText.closest(EXCLUDED) ? [] : collectMessageSegments(mesText);
+        const segments = mesText.closest(EXCLUDED) ? [] : collectMessageSegments(mesText, { stripOoc: !!settings.stripOocBlocks });
         const stale = new Set(mesText.querySelectorAll('.aur-btn-quote, .aur-btn-narr'));
         segments.forEach(({ kind, text, anchorNode, trailingSpaceNodes = [] }, index) => {
             const quote = kind === 'quote';
@@ -447,13 +464,19 @@ export function createChatControls({ state, getContext, play, playMessage, open 
                 const author = id != null
                     ? getContext().chat?.[id]?.name ?? message.getAttribute('ch_name')
                     : message.getAttribute('ch_name');
-                const segments = extractMessageSegments(message.querySelector('.mes_text'), {
+                const mesEl = message.querySelector('.mes_text');
+                const stripOoc = !!state.settings().stripOocBlocks;
+                const segments = extractMessageSegments(mesEl, {
                     author,
                     bot,
                     voices: state.settings().voices,
+                    stripOoc,
                 });
+                const emptyAfterOoc = stripOoc
+                    && !segments.length
+                    && collectMessageSegments(mesEl, { stripOoc: false }).length > 0;
                 playMessage?.(
-                    { segments, speaker: author || 'message', mesId: id },
+                    { segments, speaker: author || 'message', mesId: id, emptyAfterOoc },
                     control,
                     status => setButtonStatus(control, status),
                 );
@@ -513,6 +536,22 @@ export function createChatControls({ state, getContext, play, playMessage, open 
         positionFrame = window.requestAnimationFrame(positionSelection);
     }
 
+    function selectionRangeClip(message, range) {
+        const bot = state.bot();
+        if (!bot?.enabled) return null;
+        const stripOoc = !!state.settings().stripOocBlocks;
+        const hasOffsets = typeof range.startOffset === 'number' && typeof range.endOffset === 'number';
+        const raw = hasOffsets
+            ? extractRangeText(message, range, { stripOoc: false })
+            : readable(range.cloneContents(), { stripOoc: false });
+        if (!raw) return null;
+        const text = stripOoc
+            ? (hasOffsets ? extractRangeText(message, range, { stripOoc: true }) : cleanText(raw, { stripOoc: true }))
+            : raw;
+        const resolved = resolveSpeaker({ narration: true, bot, voices: state.settings().voices });
+        return text ? { text, ...resolved } : { text: '', emptyAfterOoc: true, ...resolved };
+    }
+
     function updateSelection() {
         if (!state.bot()?.enabled || !state.settings().showSelectionPopup) {
             hideSelection();
@@ -534,7 +573,7 @@ export function createChatControls({ state, getContext, play, playMessage, open 
             hideSelection();
             return;
         }
-        selectionClip = clip(readable(range.cloneContents()), { narration: true });
+        selectionClip = selectionRangeClip(message, range);
         if (!selectionClip) {
             hideSelection();
             return;

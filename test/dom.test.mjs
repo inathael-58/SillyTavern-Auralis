@@ -696,3 +696,322 @@ test('inline quote button and full-message button resolve the same speaker insid
         assert.equal(queueQuotes[i].voice, playedClips[i].voice);
     }
 });
+
+test('pure-OOC blocks omit inline speaker buttons when stripOocBlocks is true and update on toggle refresh', async t => {
+    const { body } = createDomHarness(t);
+    const mes = createElement('div');
+    mes.className = 'mes';
+    mes.setAttribute('mesid', '1');
+    const extraButtons = createElement('div');
+    extraButtons.className = 'extraMesButtons';
+    const mesText = createElement('div');
+    mesText.className = 'mes_text';
+
+    const oocP = createElement('p');
+    oocP.append('((OOC: จบตอนที่ 1))');
+    const oocQuoteP = createElement('p');
+    const oocQuote = createElement('q');
+    oocQuote.append('[OOC: บันทึก]');
+    oocQuoteP.append(oocQuote);
+    const mixedP = createElement('p');
+    mixedP.append('สวัสดี ((OOC: พัก))');
+    const normalParenP = createElement('p');
+    normalParenP.append('(เขาถอนหายใจเบาๆ)');
+
+    mesText.append(oocP, oocQuoteP, mixedP, normalParenP);
+    mes.append(extraButtons, mesText);
+    body.append(mes);
+
+    const played = [];
+    const queued = [];
+    const settings = {
+        showQuoteButtons: true,
+        showNarrationButtons: true,
+        showSelectionPopup: false,
+        stripOocBlocks: true,
+        voices: [],
+    };
+    const controls = createChatControls({
+        state: { settings: () => settings, bot: () => ({ enabled: true, voiceMap: {} }) },
+        getContext: () => ({}),
+        play: clip => played.push(clip.text),
+        playMessage: message => queued.push(message),
+        open() {},
+    });
+
+    controls.refresh();
+    assert.equal(oocP.querySelectorAll('.aur-btn').length, 0);
+    assert.equal(oocQuoteP.querySelectorAll('.aur-btn').length, 0);
+    assert.equal(mixedP.querySelectorAll('.aur-btn-narr').length, 1);
+    assert.equal(normalParenP.querySelectorAll('.aur-btn-narr').length, 1);
+
+    await mixedP.querySelector('.aur-btn-narr').click();
+    await mes.querySelector('.aur-btn-mes').click();
+    assert.deepEqual(played, ['สวัสดี']);
+    assert.deepEqual(queued[0].segments.map(segment => segment.text), ['สวัสดี', '(เขาถอนหายใจเบาๆ)']);
+
+    // Turn stripOocBlocks off and refresh -> pure-OOC buttons appear and mixed text keeps OOC.
+    settings.stripOocBlocks = false;
+    controls.refresh();
+    assert.equal(oocP.querySelectorAll('.aur-btn-narr').length, 1);
+    assert.equal(oocQuoteP.querySelectorAll('.aur-btn-quote').length, 1);
+    await mixedP.querySelector('.aur-btn-narr').click();
+    assert.equal(played.at(-1), 'สวัสดี ((OOC: พัก))');
+
+    // Turn stripOocBlocks back on and refresh -> pure-OOC buttons are removed again.
+    settings.stripOocBlocks = true;
+    controls.refresh();
+    assert.equal(oocP.querySelectorAll('.aur-btn').length, 0);
+    assert.equal(oocQuoteP.querySelectorAll('.aur-btn').length, 0);
+});
+
+test('pure-OOC message sets emptyAfterOoc and selection popup strips or flags OOC text', async t => {
+    const { body } = createDomHarness(t);
+    const originalNode = globalThis.Node;
+    const docListeners = new Map();
+    const mockDoc = globalThis.document;
+    const originalAdd = mockDoc.addEventListener;
+    globalThis.Node = { ELEMENT_NODE: 1 };
+    mockDoc.addEventListener = (type, fn) => docListeners.set(type, fn);
+    t.after(() => {
+        globalThis.Node = originalNode;
+        mockDoc.addEventListener = originalAdd;
+    });
+
+    const mes = createElement('div');
+    mes.className = 'mes';
+    mes.setAttribute('mesid', '2');
+    const extraButtons = createElement('div');
+    extraButtons.className = 'extraMesButtons';
+    const mesText = createElement('div');
+    mesText.className = 'mes_text';
+    const oocP = createElement('p');
+    oocP.append('((OOC: ข้อความนี้มีแต่ OOC))');
+    mesText.append(oocP);
+    mes.append(extraButtons, mesText);
+    body.append(mes);
+
+    let selectedFragmentText = '((OOC: เลือกเฉพาะ OOC))';
+    globalThis.window.getSelection = () => ({
+        rangeCount: 1,
+        isCollapsed: false,
+        getRangeAt: () => ({
+            startContainer: mesText,
+            endContainer: mesText,
+            cloneContents() {
+                const clone = createElement('div');
+                clone.append(selectedFragmentText);
+                return clone;
+            },
+            cloneRange() {
+                return this;
+            },
+            getBoundingClientRect: () => ({ left: 10, top: 100, bottom: 120, width: 100, height: 20 }),
+        }),
+    });
+
+    const played = [];
+    const queued = [];
+    const settings = {
+        showQuoteButtons: true,
+        showNarrationButtons: true,
+        showSelectionPopup: true,
+        stripOocBlocks: true,
+        voices: [],
+    };
+    const controls = createChatControls({
+        state: { settings: () => settings, bot: () => ({ enabled: true, voiceMap: {} }) },
+        getContext: () => ({}),
+        play: clip => played.push(clip),
+        playMessage: message => queued.push(message),
+        open() {},
+    });
+
+    controls.refresh();
+    await mes.querySelector('.aur-btn-mes').click();
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].segments.length, 0);
+    assert.equal(queued[0].emptyAfterOoc, true);
+
+    const popup = body.querySelector('.aur-selection');
+    docListeners.get('selectionchange')?.();
+    await popup.click();
+    assert.equal(played.at(-1).text, '');
+    assert.equal(played.at(-1).emptyAfterOoc, true);
+
+    selectedFragmentText = 'ข้อความ ((OOC: ซ่อน)) จริง';
+    docListeners.get('selectionchange')?.();
+    await popup.click();
+    assert.equal(played.at(-1).text, 'ข้อความ จริง');
+    assert.equal(played.at(-1).emptyAfterOoc, undefined);
+});
+
+test('cross-tag and multi-paragraph OOC blocks omit all inline buttons and queue segments when stripOocBlocks is true', async t => {
+    const { body } = createDomHarness(t);
+    const mes = createElement('div');
+    mes.className = 'mes';
+    mes.setAttribute('mesid', '3');
+    const extraButtons = createElement('div');
+    extraButtons.className = 'extraMesButtons';
+    const mesText = createElement('div');
+    mesText.className = 'mes_text';
+
+    const crossTagP = createElement('p');
+    const hiddenQuote = createElement('q');
+    hiddenQuote.append('ข้ามบทนี้');
+    crossTagP.append('((OOC: ', hiddenQuote, '))');
+
+    const multiP1 = createElement('p');
+    multiP1.append('((OOC: หนึ่ง');
+    const multiP2 = createElement('p');
+    multiP2.append('สอง))');
+
+    mesText.append(crossTagP, multiP1, multiP2);
+    mes.append(extraButtons, mesText);
+    body.append(mes);
+
+    const queued = [];
+    const settings = {
+        showQuoteButtons: true,
+        showNarrationButtons: true,
+        showSelectionPopup: false,
+        stripOocBlocks: true,
+        voices: [],
+    };
+    const controls = createChatControls({
+        state: { settings: () => settings, bot: () => ({ enabled: true, voiceMap: {} }) },
+        getContext: () => ({}),
+        play() {},
+        playMessage: message => queued.push(message),
+        open() {},
+    });
+
+    controls.refresh();
+    assert.equal(mesText.querySelectorAll('.aur-btn-quote').length, 0);
+    assert.equal(mesText.querySelectorAll('.aur-btn-narr').length, 0);
+    await mes.querySelector('.aur-btn-mes').click();
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].segments.length, 0);
+    assert.equal(queued[0].emptyAfterOoc, true);
+
+    settings.stripOocBlocks = false;
+    controls.refresh();
+    assert.equal(mesText.querySelectorAll('.aur-btn-quote').length, 1);
+    assert.ok(mesText.querySelectorAll('.aur-btn-narr').length >= 3);
+
+    settings.stripOocBlocks = true;
+    controls.refresh();
+    assert.equal(mesText.querySelectorAll('.aur-btn-quote').length, 0);
+    assert.equal(mesText.querySelectorAll('.aur-btn-narr').length, 0);
+});
+
+test('selection popup masks selections strictly inside or overlapping OOC spans against original message DOM', async t => {
+    const { body } = createDomHarness(t);
+    const originalNode = globalThis.Node;
+    const docListeners = new Map();
+    const mockDoc = globalThis.document;
+    const originalAdd = mockDoc.addEventListener;
+    globalThis.Node = { ELEMENT_NODE: 1 };
+    mockDoc.addEventListener = (type, fn) => docListeners.set(type, fn);
+    t.after(() => {
+        globalThis.Node = originalNode;
+        mockDoc.addEventListener = originalAdd;
+    });
+
+    const mes = createElement('div');
+    mes.className = 'mes';
+    mes.setAttribute('mesid', '4');
+    const extraButtons = createElement('div');
+    extraButtons.className = 'extraMesButtons';
+    const mesText = createElement('div');
+    mesText.className = 'mes_text';
+
+    const oocP = createElement('p');
+    const hiddenQuote = createElement('q');
+    const innerText = createTextNode('ข้ามบทนี้');
+    hiddenQuote.append(innerText);
+    oocP.append('((OOC: ', hiddenQuote, '))');
+
+    const mixedP = createElement('p');
+    const mixedText = createTextNode('ก่อน ((OOC: กลาง)) หลัง');
+    mixedP.append(mixedText);
+
+    mesText.append(oocP, mixedP);
+    mes.append(extraButtons, mesText);
+    body.append(mes);
+
+    let activeRange = {
+        startContainer: innerText,
+        startOffset: 0,
+        endContainer: innerText,
+        endOffset: innerText.textContent.length,
+        cloneContents() {
+            const clone = createElement('div');
+            clone.append(innerText.textContent);
+            return clone;
+        },
+        cloneRange() {
+            return this;
+        },
+        getBoundingClientRect: () => ({ left: 10, top: 100, bottom: 120, width: 100, height: 20 }),
+    };
+    globalThis.window.getSelection = () => ({
+        rangeCount: 1,
+        isCollapsed: false,
+        getRangeAt: () => activeRange,
+    });
+
+    const played = [];
+    const settings = {
+        showQuoteButtons: true,
+        showNarrationButtons: true,
+        showSelectionPopup: true,
+        stripOocBlocks: true,
+        voices: [],
+    };
+    const controls = createChatControls({
+        state: { settings: () => settings, bot: () => ({ enabled: true, voiceMap: {} }) },
+        getContext: () => ({}),
+        play: clip => played.push(clip),
+        playMessage() {},
+        open() {},
+    });
+
+    controls.refresh();
+    const popup = body.querySelector('.aur-selection');
+
+    // Selecting only 'ข้ามบทนี้' inside ((OOC: <q>ข้ามบทนี้</q>)) must flag emptyAfterOoc.
+    docListeners.get('selectionchange')?.();
+    await popup.click();
+    assert.equal(played.at(-1).text, '');
+    assert.equal(played.at(-1).emptyAfterOoc, true);
+
+    // Turning stripOocBlocks off allows reading the selected text.
+    settings.stripOocBlocks = false;
+    controls.refresh();
+    await popup.click();
+    assert.equal(played.at(-1).text, 'ข้ามบทนี้');
+    assert.equal(played.at(-1).emptyAfterOoc, undefined);
+
+    // Selecting partially into OOC keeps only prose outside OOC.
+    settings.stripOocBlocks = true;
+    activeRange = {
+        startContainer: mixedText,
+        startOffset: 0,
+        endContainer: mixedText,
+        endOffset: 14, // 'ก่อน ((OOC: กล'
+        cloneContents() {
+            const clone = createElement('div');
+            clone.append(mixedText.textContent.slice(0, 14));
+            return clone;
+        },
+        cloneRange() {
+            return this;
+        },
+        getBoundingClientRect: () => ({ left: 10, top: 140, bottom: 160, width: 100, height: 20 }),
+    };
+    docListeners.get('selectionchange')?.();
+    await popup.click();
+    assert.equal(played.at(-1).text, 'ก่อน');
+    assert.equal(played.at(-1).emptyAfterOoc, undefined);
+});

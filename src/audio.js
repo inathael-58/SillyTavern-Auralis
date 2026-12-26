@@ -1,5 +1,16 @@
 import { synthesize } from './api.js';
-import { buildCacheKey, cleanText, normalizePlaybackRate, resolveModel, wavFilename } from './lib.js';
+import {
+    NO_TEXT_AFTER_OOC_ERROR,
+    NO_TEXT_ERROR,
+    buildCacheKey,
+    chunkText,
+    cleanText,
+    expandSegments,
+    normalizePlaybackRate,
+    resolveModel,
+    stitchWavBuffers,
+    wavFilename,
+} from './lib.js';
 
 const CACHE_LIMIT = 40;
 const MISSING_MODEL_ERROR = 'ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ';
@@ -64,13 +75,25 @@ export function createAudio(settings) {
         player.playbackRate = normalized;
     }
 
-    function clipKey(clip, model = resolveModel(settings())) {
-        return buildCacheKey(model, clip.voice.voiceId, clip.voice.style, cleanText(clip.text));
+    function buildQueueKey(segments, model, apiKey) {
+        return JSON.stringify([
+            model,
+            apiKey,
+            segments.map(segment => [
+                segment.voice?.voiceId ?? '',
+                segment.voice?.style ?? '',
+                cleanText(segment.text),
+            ]),
+        ]);
     }
 
-    function cached(clip, model = resolveModel(settings())) {
+    function clipKey(clip, model = resolveModel(settings()), stripOoc = !!settings().stripOocBlocks) {
+        return buildCacheKey(model, clip.voice.voiceId, clip.voice.style, cleanText(clip.text, { stripOoc }));
+    }
+
+    function cached(clip, model = resolveModel(settings()), stripOoc = !!settings().stripOocBlocks) {
         if (!settings().cacheAudio || !model) return undefined;
-        const key = clipKey(clip, model);
+        const key = clipKey(clip, model, stripOoc);
         const entry = cache.get(key);
         if (entry) {
             cache.delete(key);
@@ -93,10 +116,13 @@ export function createAudio(settings) {
         const current = settings();
         const apiKey = expected?.apiKey ?? current.apiKey;
         const model = expected?.model ?? resolveModel(current);
+        const stripOoc = expected?.stripOoc ?? !!current.stripOocBlocks;
+        const cleaned = cleanText(clip.text, { stripOoc });
+        const normalizedClip = { ...clip, text: cleaned };
         const blob = await synthesize({
             apiKey,
             model,
-            text: clip.text,
+            text: cleaned,
             voiceId: clip.voice.voiceId,
             style: clip.voice.style,
             signal,
@@ -105,10 +131,10 @@ export function createAudio(settings) {
             return { blob };
         }
         // A simultaneous export or playback can populate the same cache entry.
-        const existing = cached(clip, model);
+        const existing = cached(normalizedClip, model, false);
         if (existing) return existing;
         const entry = { blob, url: URL.createObjectURL(blob) };
-        cache.set(clipKey(clip, model), entry);
+        cache.set(clipKey(normalizedClip, model, false), entry);
         if (cache.size > CACHE_LIMIT) {
             const oldest = cache.keys().next().value;
             const evicted = cache.get(oldest);
@@ -134,7 +160,11 @@ export function createAudio(settings) {
         const segment = run.segments[index];
         const controller = new AbortController();
         const record = { controller, playbackOwned: playback, exportRefs: 0, promise: null };
-        record.promise = fetchClip(segment, controller.signal, { apiKey: run.apiKey, model: run.model })
+        record.promise = fetchClip(segment, controller.signal, {
+            apiKey: run.apiKey,
+            model: run.model,
+            stripOoc: false,
+        })
             .then(entry => {
                 if (controller.signal.aborted) return { error: abortError() };
                 if (entry?.blob) run.blobs.set(index, entry.blob);
@@ -195,7 +225,7 @@ export function createAudio(settings) {
         if (active !== run || !run.queue || nextIndex >= run.segments.length) return;
         const segment = run.segments[nextIndex];
         if (!segment?.voice) return;
-        if (run.blobs.has(nextIndex) || cached(segment, run.model) || run.inflight.has(nextIndex)) return;
+        if (run.blobs.has(nextIndex) || cached(segment, run.model, false) || run.inflight.has(nextIndex)) return;
         startSegmentFetch(run, nextIndex, { playback: true });
     }
 
@@ -249,7 +279,7 @@ export function createAudio(settings) {
             status: 'loading',
         });
 
-        const entry = cached(segment, run.model);
+        const entry = cached(segment, run.model, false);
         if (entry) {
             run.blobs.set(index, entry.blob);
             start(run, entry);
@@ -307,34 +337,59 @@ export function createAudio(settings) {
         if (active?.entry && player.error) fail(active, new Error('เปิดไฟล์เสียงไม่ได้ · ลองใหม่'));
     });
 
-    function play(clip, { target, setStatus = () => {}, onError }) {
+    function play(clip, { target, setStatus = () => {}, onStart, onProgress, onEnd, onError = () => {} }) {
         const current = settings();
+        const stripOoc = !!current.stripOocBlocks;
+        const raw = cleanText(clip?.text, { stripOoc: false });
+        const cleaned = stripOoc ? cleanText(clip?.text, { stripOoc: true }) : raw;
+        if (!cleaned) {
+            stop();
+            setStatus('error');
+            onError(new Error(raw && stripOoc ? NO_TEXT_AFTER_OOC_ERROR : NO_TEXT_ERROR));
+            return false;
+        }
+        const chunks = chunkText(cleaned);
         const apiKey = current.apiKey;
         const model = resolveModel(current);
-        const key = model ? clipKey(clip, model) : '';
+        if (chunks.length > 1) {
+            const chunkSegments = chunks.map(chunk => ({ kind: clip.kind ?? 'narr', ...clip, text: chunk }));
+            const key = model ? buildCacheKey(model, clip.voice?.voiceId ?? '', clip.voice?.style ?? '', cleaned) : '';
+            return playQueue(chunkSegments, {
+                target,
+                speaker: clip.speaker || 'Narrator',
+                key,
+                setStatus,
+                onStart,
+                onProgress,
+                onEnd,
+                onError,
+            });
+        }
+        const singleClip = { ...clip, text: chunks[0] };
+        const key = model ? clipKey(singleClip, model, false) : '';
         if (active && !active.queue && active.target === target && active.key === key) {
             stop();
-            return;
+            return false;
         }
         stop();
         const run = { target, key, playToken: 0, setStatus, onError, controller: new AbortController() };
         active = run;
         if (!model) {
             fail(run, new Error(MISSING_MODEL_ERROR));
-            return;
+            return false;
         }
         setStatus('loading');
-        const entry = cached(clip, model);
+        const entry = cached(singleClip, model, false);
         if (entry) {
             start(run, entry);
-            return;
+            return active === run;
         }
 
         // Play a silent WAV on the same player while the tap still has user activation.
         player.loop = true;
         player.src = primeUrl;
         player.play().catch(() => {});
-        fetchClip(clip, run.controller.signal, { apiKey, model }).then(fresh => {
+        fetchClip(singleClip, run.controller.signal, { apiKey, model, stripOoc: false }).then(fresh => {
             if (active !== run) return;
             if (resolveModel(settings()) !== model || settings().apiKey !== apiKey) {
                 stop();
@@ -345,22 +400,38 @@ export function createAudio(settings) {
             if (error?.name === 'AbortError') return;
             fail(run, error);
         });
+        return active === run;
     }
 
-    function playQueue(segments, { target, setStatus = () => {}, onProgress = () => {}, onError = () => {}, onEnd = () => {} }) {
-        if (active?.queue && active.target === target) {
+    function playQueue(segments, {
+        target,
+        speaker,
+        key,
+        setStatus = () => {},
+        onStart,
+        onProgress = () => {},
+        onError = () => {},
+        onEnd = () => {},
+    }) {
+        if (active?.queue && active.target === target && (key === undefined || active.key === key)) {
             stop();
             return false;
         }
         stop();
-        const list = Array.isArray(segments) ? segments : [];
+        const rawList = Array.isArray(segments) ? segments : [];
         const current = settings();
         const apiKey = current.apiKey;
         const model = resolveModel(current);
+        const stripOoc = !!current.stripOocBlocks;
+        const list = expandSegments(rawList, { stripOoc });
         const run = {
             queue: true,
             target,
+            key,
+            queueKey: model ? buildQueueKey(list, model, apiKey) : '',
+            sourceSegments: rawList,
             segments: list,
+            stripOoc,
             index: 0,
             playToken: 0,
             apiKey,
@@ -374,13 +445,15 @@ export function createAudio(settings) {
         };
         active = run;
         if (!list.length) {
-            fail(run, new Error('ไม่มีข้อความให้อ่าน'));
+            const hadRaw = stripOoc && expandSegments(rawList, { stripOoc: false }).length > 0;
+            fail(run, new Error(hadRaw ? NO_TEXT_AFTER_OOC_ERROR : NO_TEXT_ERROR));
             return false;
         }
         if (!model) {
             fail(run, new Error(MISSING_MODEL_ERROR));
             return false;
         }
+        onStart?.({ segments: list, speaker: speaker || list[0]?.speaker || 'Narrator' });
         playQueueSegment(run, 0);
         return active === run;
     }
@@ -407,18 +480,61 @@ export function createAudio(settings) {
     }
 
     async function getBlob(clip, signal) {
-        const model = resolveModel(settings());
+        const current = settings();
+        const stripOoc = !!current.stripOocBlocks;
+        const raw = cleanText(clip?.text, { stripOoc: false });
+        const cleaned = stripOoc ? cleanText(clip?.text, { stripOoc: true }) : raw;
+        if (!cleaned) throw new Error(raw && stripOoc ? NO_TEXT_AFTER_OOC_ERROR : NO_TEXT_ERROR);
+        const apiKey = current.apiKey;
+        const model = resolveModel(current);
         if (!model) throw new Error(MISSING_MODEL_ERROR);
-        return (cached(clip, model) ?? await fetchClip(clip, signal)).blob;
+        const chunks = chunkText(cleaned);
+        if (chunks.length === 1) {
+            const single = { ...clip, text: chunks[0] };
+            return (cached(single, model, false) ?? await fetchClip(single, signal, { apiKey, model, stripOoc: false })).blob;
+        }
+        const chunkSegments = chunks.map(chunk => ({ kind: clip.kind ?? 'narr', ...clip, text: chunk }));
+        const { blobs } = await getQueueBlobs(chunkSegments, { signal });
+        if (signal?.aborted) throw abortError();
+        const buffers = await Promise.all(blobs.map(blob => blob.arrayBuffer()));
+        if (signal?.aborted) throw abortError();
+        const latest = settings();
+        const currentModel = resolveModel(latest);
+        if (currentModel !== model) {
+            throw new Error(currentModel ? 'เปลี่ยนโมเดลแล้ว · แตะส่งออกอีกครั้ง' : MISSING_MODEL_ERROR);
+        }
+        if (latest.apiKey !== apiKey) {
+            throw new Error('เปลี่ยน API Key แล้ว · แตะส่งออกอีกครั้ง');
+        }
+        return stitchWavBuffers(buffers, 180);
     }
 
     async function getQueueBlobs(segments, { signal, onProgress } = {}) {
-        const list = Array.isArray(segments) ? segments : [];
-        if (!list.length) throw new Error('ไม่มีข้อความให้อ่าน');
+        const rawList = Array.isArray(segments) ? segments : [];
         const initial = settings();
         const apiKey = initial.apiKey;
         const model = resolveModel(initial);
+        const stripOoc = !!initial.stripOocBlocks;
+        const list = active?.queue
+            && active.segments === rawList
+            && active.model === model
+            && active.apiKey === apiKey
+            && active.stripOoc === stripOoc
+            ? rawList
+            : expandSegments(rawList, { stripOoc });
+        if (!list.length) {
+            const hadRaw = stripOoc && expandSegments(rawList, { stripOoc: false }).length > 0;
+            throw new Error(hadRaw ? NO_TEXT_AFTER_OOC_ERROR : NO_TEXT_ERROR);
+        }
         if (!model) throw new Error(MISSING_MODEL_ERROR);
+
+        const queueKey = buildQueueKey(list, model, apiKey);
+        const matchesRun = candidate => Boolean(
+            candidate?.queue
+            && candidate.model === model
+            && candidate.apiKey === apiKey
+            && (candidate.segments === list || candidate.queueKey === queueKey),
+        );
 
         const exportController = new AbortController();
         const onCallerAbort = () => exportController.abort();
@@ -428,9 +544,7 @@ export function createAudio(settings) {
         }
 
         // Pin the active queue only for this export so finished queues never retain blobs in memory.
-        const pinnedRun = active?.queue && active.segments === list && active.model === model && active.apiKey === apiKey
-            ? active
-            : null;
+        const pinnedRun = matchesRun(active) ? active : null;
         const exportEntry = { controller: exportController, run: pinnedRun };
         activeExports.add(exportEntry);
 
@@ -441,13 +555,10 @@ export function createAudio(settings) {
                 const segment = list[i];
                 onProgress?.({ index: i, total: list.length });
 
-                const run = pinnedRun
-                    ?? (active?.queue && active.segments === list && active.model === model && active.apiKey === apiKey
-                        ? active
-                        : null);
+                const run = pinnedRun ?? (matchesRun(active) ? active : null);
                 if (run && !exportEntry.run) exportEntry.run = run;
 
-                let blob = run?.blobs.get(i) ?? cached(segment, model)?.blob;
+                let blob = run?.blobs.get(i) ?? cached(segment, model, false)?.blob;
                 if (!blob && run) {
                     const inflight = run.inflight.get(i);
                     if (inflight) {
@@ -469,7 +580,7 @@ export function createAudio(settings) {
                     }
                 }
                 if (!blob) {
-                    const hit = cached(segment, model);
+                    const hit = cached(segment, model, false);
                     if (hit) {
                         blob = hit.blob;
                     } else if (run) {
@@ -486,7 +597,11 @@ export function createAudio(settings) {
                         if (result?.entry?.blob) blob = result.entry.blob;
                         else throw (result?.error ?? new Error('เตรียมไฟล์เสียงไม่สำเร็จ · ลองใหม่'));
                     } else {
-                        const fresh = await fetchClip(segment, exportController.signal, { apiKey, model });
+                        const fresh = await fetchClip(segment, exportController.signal, {
+                            apiKey,
+                            model,
+                            stripOoc: false,
+                        });
                         if (exportController.signal.aborted) throw abortError();
                         blob = fresh.blob;
                     }
@@ -520,7 +635,12 @@ export function createAudio(settings) {
         getQueueBlobs,
         setPlaybackRate: applyPlaybackRate,
         isQueueActive: () => !!active?.queue,
-        cachedBlob: clip => cached(clip)?.blob,
+        cachedBlob: clip => {
+            const stripOoc = !!settings().stripOocBlocks;
+            const cleaned = cleanText(clip?.text, { stripOoc });
+            if (!cleaned || chunkText(cleaned).length !== 1) return undefined;
+            return cached({ ...clip, text: cleaned }, resolveModel(settings()), false)?.blob;
+        },
     };
 }
 

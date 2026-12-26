@@ -154,7 +154,7 @@ Rendered inside `#extensions_settings2` (fallback `#extensions_settings`) as a s
 2. **การทำงาน (Behavior):**
    - Checkboxes: เปิดใช้งานในบอทนี้, ปุ่มท้ายบทพูด (`<q>`), ปุ่มท้ายบรรยาย (`<p>`), ลากคลุมเพื่ออ่าน, แคชเสียงในเซสชัน, เปิดอัตโนมัติสำหรับบอทใหม่.
    - *(v0.2.0)* `ความเร็วเสียง` selector (`0.85x` / `1.0x` / `1.15x` / `1.25x`).
-   - *(v0.2.2)* Checkbox: ข้ามข้อความ OOC.
+   - *(v0.2.3)* Checkbox: ข้ามข้อความ OOC.
 3. **คลังเสียง (Voice Library):**
    - Empty state: `"ยังไม่มีเสียงในคลัง · กด เพิ่มเสียง เพื่อใส่ Voice ID"` + button **เพิ่มเสียง**.
    - List of saved voices: label, truncated `voiceId`, buttons **ทดสอบ**, **แก้ไข**, **ลบ**.
@@ -244,7 +244,8 @@ Each phase ships as its own focused PR and minor/patch release so mobile regress
   - Pure function `stitchWavBuffers(wavArrayBuffers, gapMs = 180)` that validates/parses PCM chunks from WAV clips, inserts a short silence gap between turns, and outputs one standard 44-byte-header `.wav` Blob (exportable directly through the existing `exportWav()` iOS Share Sheet flow).
   - Fetch any uncached segments before stitching; handle iOS `userActivation` expiry with the same "tap again to open Share Sheet" pattern used in `src/sheet.js`.
 
-### 8.3 Phase `v0.2.2` — Smart Chunking & OOC/Noise Filter
+### 8.3 Phase `v0.2.3` — Smart Chunking & OOC/Noise Filter
+*(Note: `v0.2.2` shipped the inline-speaker placement hotfix in PR #8/#9.)*
 **Goal:** Prevent timeouts or end-of-clip degradation on very long Thai paragraphs, and avoid paying to voice OOC/system notes.
 
 - **Thai-Safe Smart Chunking (`src/lib.js`):**

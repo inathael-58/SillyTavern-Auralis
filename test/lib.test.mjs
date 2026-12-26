@@ -2,19 +2,25 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     CUSTOM_MODEL_VALUE,
+    DEFAULT_MAX_CHUNK_CHARS,
     DEFAULT_MODEL,
     buildCacheKey,
+    chunkText,
     cleanText,
     collectMessageSegments,
+    expandSegments,
     extractMessageSegments,
     extractQuotePreceding,
     extractQuoteSpeaker,
+    extractQuoteText,
+    extractRangeText,
     isGemini25Model,
     isVoiceDesignId,
     normalizePlaybackRate,
     resolveModel,
     resolveSpeaker,
     stitchWavBuffers,
+    stripOocText,
     wavFilename,
 } from '../src/lib.js';
 
@@ -287,4 +293,398 @@ test('builds a timestamped wav filename safe for Thai names and paths', () => {
     const date = new Date(2026, 0, 2, 3, 4, 5);
     assert.equal(wavFilename(' มีนา / ผู้เล่า: * ', date), 'auralis_มีนา_ผู้เล่า_20260102_030405.wav');
     assert.equal(wavFilename('../', date), 'auralis_clip_20260102_030405.wav');
+});
+
+test('stripOocText removes explicit OOC markers while preserving normal parens, brackets, and spacing', () => {
+    assert.equal(stripOocText('((ขอพักฉากนี้ก่อนนะ))'), '');
+    assert.equal(stripOocText('((OOC: พักสักครู่))'), '');
+    assert.equal(stripOocText('(OOC: พักก่อน)'), '');
+    assert.equal(stripOocText('(ooc - side note)'), '');
+    assert.equal(stripOocText('(OOC：โน้ตแบบโคลอนเต็ม)'), '');
+    assert.equal(stripOocText('(OOC)'), '');
+    assert.equal(stripOocText('[OOC: จบฉาก]'), '');
+    assert.equal(stripOocText('[ooc - end]'), '');
+    assert.equal(stripOocText('[OOC：จบ]'), '');
+    assert.equal(stripOocText('[OOC]'), '');
+    assert.equal(stripOocText('สวัสดี((OOC: โน้ต\nหลายบรรทัด))ครับ'), 'สวัสดีครับ');
+    assert.equal(stripOocText('Hello ((OOC: nested (detail))) world'), 'Hello world');
+    assert.equal(stripOocText('ก่อน (OOC: หมายเหตุ (ย่อย)) หลัง'), 'ก่อน หลัง');
+    assert.equal(stripOocText('ก่อน [OOC: รายละเอียด [ย่อย]] หลัง'), 'ก่อน หลัง');
+    assert.equal(stripOocText('บรรทัดหนึ่ง\n((OOC: ข้าม))\nบรรทัดสอง'), 'บรรทัดหนึ่ง\nบรรทัดสอง');
+    assert.equal(stripOocText('  ((OOC: เว้นวรรค))  '), '');
+
+    // Normal narrative parentheses, brackets, and similar words must remain intact.
+    assert.equal(stripOocText('(เขาถอนหายใจเบาๆ)'), '(เขาถอนหายใจเบาๆ)');
+    assert.equal(stripOocText('[ห้องสมุดชั้นสอง]'), '[ห้องสมุดชั้นสอง]');
+    assert.equal(stripOocText('(OOC ย่อมาจาก Out of Character)'), '(OOC ย่อมาจาก Out of Character)');
+    assert.equal(stripOocText('[OOC stands for Out of Character]'), '[OOC stands for Out of Character]');
+    assert.equal(stripOocText('(oocyte) และ [room]'), '(oocyte) และ [room]');
+    assert.equal(stripOocText('ข้อความปกติ (ยังมีอยู่) [ครบถ้วน]'), 'ข้อความปกติ (ยังมีอยู่) [ครบถ้วน]');
+    assert.equal(stripOocText('((ไม่ปิดวงเล็บ'), '((ไม่ปิดวงเล็บ');
+});
+
+test('unclosed OOC openers keep earlier text intact and still evaluate later closed blocks separately', () => {
+    const cases = [
+        ['[OOC: ยังไม่จบ', 'ข้อความปกติ', '[OOC: พัก]'],
+        ['(OOC: ยังไม่จบ', 'ข้อความปกติ', '(OOC: พัก)'],
+        ['((ยังไม่จบ', 'ข้อความปกติ', '((พัก))'],
+        ['((OOC: ยังไม่จบ', 'ข้อความปกติ', '((OOC: พัก))'],
+    ];
+
+    for (const [first, middle, last] of cases) {
+        assert.equal(stripOocText(`${first}\n\n${middle}\n\n${last}`), `${first}\n\n${middle}`);
+        const root = el('div', { class: 'mes_text' }, [
+            el('p', {}, [first]),
+            el('p', {}, [middle]),
+            el('p', {}, [last]),
+        ]);
+        assert.deepEqual(
+            extractMessageSegments(root, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+            [['narr', first], ['narr', middle]],
+        );
+    }
+
+    const normalAfterUnclosed = [
+        ['[OOC: ยังไม่จบ', 'ข้อความปกติ', '[ห้องสมุดชั้นสอง]'],
+        ['(OOC: ยังไม่จบ', 'ข้อความปกติ', '(เขาถอนหายใจเบาๆ)'],
+    ];
+    for (const [first, middle, last] of normalAfterUnclosed) {
+        assert.equal(stripOocText(`${first}\n\n${middle}\n\n${last}`), `${first}\n\n${middle}\n\n${last}`);
+        const root = el('div', { class: 'mes_text' }, [
+            el('p', {}, [first]),
+            el('p', {}, [middle]),
+            el('p', {}, [last]),
+        ]);
+        assert.deepEqual(
+            extractMessageSegments(root, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+            [['narr', first], ['narr', middle], ['narr', last]],
+        );
+    }
+});
+
+test('single-pass OOC matcher preserves ordinary nested parens and stays linear on ~60k unclosed openers', () => {
+    assert.equal(stripOocText('((x + 1) * (y + 2))'), '((x + 1) * (y + 2))');
+    assert.equal(stripOocText('(((OOC: พัก)) ต่อ)'), '( ต่อ)');
+    assert.equal(cleanText('(((OOC: พัก)) ต่อ)', { stripOoc: true }), '( ต่อ)');
+
+    const stressCases = [
+        ['[OOC: เปิดค้าง ', '[OOC: ปิดท้าย]'],
+        ['(OOC: เปิดค้าง ', '(OOC: ปิดท้าย)'],
+        ['((เปิดค้าง ', '((ปิดท้าย))'],
+    ];
+
+    for (const [opener, trailer] of stressCases) {
+        const prefix = opener.repeat(4000);
+        const full = prefix + trailer;
+        assert.ok(full.length >= 40_000);
+        assert.equal(stripOocText(full), prefix.trimEnd());
+
+        const root = el('div', { class: 'mes_text' }, [
+            el('p', {}, [prefix]),
+            el('p', {}, [trailer]),
+        ]);
+        const start = performance.now();
+        const segments = collectMessageSegments(root, { stripOoc: true });
+        const elapsed = performance.now() - start;
+        assert.equal(segments.length, 1);
+        assert.equal(segments[0].text, prefix.trimEnd());
+        assert.ok(elapsed < 150, `Expected linear-time scan (<150ms) for ${opener}, got ${elapsed.toFixed(1)}ms`);
+    }
+});
+
+test('double-paren OOC preserves inner single closing parens and extractRangeText scales linearly across 8,000 ranges', () => {
+    assert.equal(stripOocText('ก่อน ((OOC: 1) พัก 2) เล่นต่อ)) หลัง'), 'ก่อน หลัง');
+    assert.equal(stripOocText('ก่อน ((OOC: 1) ใช้ ((x+1) + (y+2)) ต่อ)) หลัง'), 'ก่อน หลัง');
+    const listRoot = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['ก่อน ((OOC: 1) พัก 2) เล่นต่อ)) หลัง']),
+    ]);
+    assert.deepEqual(
+        extractMessageSegments(listRoot, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'ก่อน หลัง']],
+    );
+    const combinedRoot = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['ก่อน ((OOC: 1) ใช้ ((x+1) + (y+2)) ต่อ)) หลัง']),
+    ]);
+    assert.deepEqual(
+        extractMessageSegments(combinedRoot, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'ก่อน หลัง']],
+    );
+    assert.equal(
+        stripOocText('((OOC: ยังไม่จบ\n\nก่อน ((OOC: 1) ใช้ ((x+1) + (y+2)) ต่อ)) หลัง'),
+        '((OOC: ยังไม่จบ\n\nก่อน หลัง',
+    );
+    assert.equal(stripOocText('((OOC: พัก) ต่อ)'), '( ต่อ)');
+    assert.equal(stripOocText('((1) ข้อหนึ่ง (ย่อย) 2) ข้อสอง))'), '');
+    assert.equal(stripOocText('((ขอพักนะ :) เดี๋ยวมาต่อ))'), '');
+    assert.equal(
+        stripOocText('((ยังไม่จบ 1) สวัสดี\n\nข้อความปกติ\n\n((พัก))'),
+        '((ยังไม่จบ 1) สวัสดี\n\nข้อความปกติ',
+    );
+    assert.equal(stripOocText('((x + 1) * (y + 2))'), '((x + 1) * (y + 2))');
+    assert.equal(stripOocText('(((OOC: พัก)) ต่อ)'), '( ต่อ)');
+
+    const paragraphs = [];
+    for (let i = 0; i < 8000; i++) {
+        paragraphs.push(el('p', {}, ['((OOC: x)) ค']));
+    }
+    const bigRoot = el('div', { class: 'mes_text' }, paragraphs);
+    const fullRange = {
+        startContainer: bigRoot,
+        startOffset: 0,
+        endContainer: bigRoot,
+        endOffset: bigRoot.childNodes.length,
+    };
+    const t0 = performance.now();
+    const extracted = extractRangeText(bigRoot, fullRange, { stripOoc: true });
+    const elapsed = performance.now() - t0;
+    assert.equal(extracted, Array(8000).fill('ค').join(' '));
+    assert.ok(elapsed < 150, `Expected linear-time extractRangeText (<150ms) across 8,000 ranges, got ${elapsed.toFixed(1)}ms`);
+});
+
+test('cleanText keeps OOC by default and strips OOC including wrapped HTML/markdown when enabled', () => {
+    const sample = 'สวัสดี <em>((OOC: จบ))</em> (*OOC:* ซ่อน) (เขาถอนหายใจเบาๆ)';
+    assert.equal(cleanText(sample), 'สวัสดี ((OOC: จบ)) (OOC: ซ่อน) (เขาถอนหายใจเบาๆ)');
+    assert.equal(cleanText(sample, { stripOoc: true }), 'สวัสดี (เขาถอนหายใจเบาๆ)');
+    assert.equal(cleanText('<p>((OOC: จบตอน))</p>', { stripOoc: true }), '');
+});
+
+test('chunkText handles short input, Thai sentences, run-on Thai words, surrogates, and no-Segmenter fallback', () => {
+    assert.deepEqual(chunkText('   '), []);
+    assert.deepEqual(chunkText('สั้นๆ', DEFAULT_MAX_CHUNK_CHARS), ['สั้นๆ']);
+
+    const sentences = [
+        'มีนาเดินเข้ามาในห้องสมุดเงียบๆ. ',
+        'แสงแดดยามบ่ายส่องผ่านหน้าต่างบานใหญ่. ',
+        'เธอยิ้มเล็กน้อยก่อนวางหนังสือลงบนโต๊ะไม้.',
+    ].join('');
+    const sentChunks = chunkText(sentences, 60);
+    assert.ok(sentChunks.length >= 2);
+    for (const chunk of sentChunks) {
+        assert.ok(chunk.length > 0 && chunk.length <= 60);
+    }
+    assert.equal(sentChunks.join(' ').replace(/\s+/g, ' '), sentences.replace(/\s+/g, ' '));
+
+    const runOn = 'วันนี้อากาศแจ่มใสมากเลยนะครับผมจึงเดินเล่นริมแม่น้ำอย่างสบายใจ'.repeat(5);
+    const wordChunks = chunkText(runOn, 50);
+    assert.ok(wordChunks.length >= 3);
+    const expectedWords = Array.from(new Intl.Segmenter('th', { granularity: 'word' }).segment(runOn), part => part.segment);
+    let rebuilt = '';
+    for (const chunk of wordChunks) {
+        assert.ok(chunk.length > 0 && chunk.length <= 50);
+        rebuilt += chunk;
+    }
+    assert.equal(rebuilt, runOn);
+    // Ensure every split boundary aligns with a Thai word boundary.
+    const validBoundaries = new Set([0]);
+    let pos = 0;
+    for (const word of expectedWords) {
+        pos += word.length;
+        validBoundaries.add(pos);
+    }
+    let cursor = 0;
+    for (const chunk of wordChunks) {
+        cursor += chunk.length;
+        assert.equal(validBoundaries.has(cursor), true, 'Split occurred mid-word at offset ' + cursor);
+    }
+
+    const longUrl = 'https://example.com/' + 'a'.repeat(80);
+    const urlChunks = chunkText(longUrl, 30);
+    assert.ok(urlChunks.length >= 3);
+    assert.equal(urlChunks.join(''), longUrl);
+    for (const chunk of urlChunks) assert.ok(chunk.length <= 30);
+
+    const emojis = '😀'.repeat(12);
+    const emojiChunks = chunkText(emojis, 5);
+    for (const chunk of emojiChunks) {
+        assert.ok(chunk.length > 0 && chunk.length <= 5);
+        // No lone UTF-16 surrogates.
+        assert.equal(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(chunk), false);
+    }
+    assert.equal(emojiChunks.join(''), emojis);
+
+    // Fallback when Intl.Segmenter is unavailable.
+    const originalSegmenter = Intl.Segmenter;
+    try {
+        Object.defineProperty(Intl, 'Segmenter', { value: undefined, configurable: true, writable: true });
+        const fallback = chunkText('alpha beta gamma delta epsilon zeta', 15);
+        assert.ok(fallback.length >= 2);
+        for (const chunk of fallback) assert.ok(chunk.length > 0 && chunk.length <= 15);
+    } finally {
+        Object.defineProperty(Intl, 'Segmenter', { value: originalSegmenter, configurable: true, writable: true });
+    }
+});
+
+test('extractMessageSegments and collectMessageSegments omit pure-OOC blocks when stripOoc is true', () => {
+    const quote = el('q', {}, ['ไปกันเถอะ']);
+    const root = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['((OOC: จบตอนที่ 1))']),
+        el('p', {}, [el('q', {}, ['[OOC: ทดสอบ]'])]),
+        el('p', {}, ['มีนา: ((OOC: note)) ', quote]),
+        el('p', {}, ['(เขาถอนหายใจเบาๆ)']),
+    ]);
+
+    assert.equal(extractQuotePreceding(quote, root, { stripOoc: true }), 'มีนา:');
+    assert.equal(extractQuotePreceding(quote, root, { stripOoc: false }), 'มีนา: ((OOC: note))');
+
+    const stripped = extractMessageSegments(root, { author: 'อาร์ต', bot, voices, stripOoc: true });
+    assert.deepEqual(stripped, [
+        { kind: 'narr', text: 'มีนา:', speaker: 'Narrator', voice: voices[4] },
+        { kind: 'quote', text: 'ไปกันเถอะ', speaker: 'มีนา', voice: voices[1] },
+        { kind: 'narr', text: '(เขาถอนหายใจเบาๆ)', speaker: 'Narrator', voice: voices[4] },
+    ]);
+
+    const kept = collectMessageSegments(root, { stripOoc: false });
+    assert.equal(kept.length, 5);
+    assert.equal(kept[0].text, '((OOC: จบตอนที่ 1))');
+    assert.equal(kept[1].text, '[OOC: ทดสอบ]');
+});
+
+test('masks OOC spanning quote tags and multiple paragraphs before segmentation', () => {
+    const crossTag = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['((OOC: ', el('q', {}, ['ข้ามบทนี้']), '))']),
+    ]);
+    assert.deepEqual(collectMessageSegments(crossTag, { stripOoc: true }), []);
+    assert.deepEqual(extractMessageSegments(crossTag, { author: 'อาร์ต', bot, voices, stripOoc: true }), []);
+    assert.equal(collectMessageSegments(crossTag, { stripOoc: false }).length, 3);
+
+    const multiPara = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['ก่อน']),
+        el('p', {}, ['((OOC: ย่อหน้าหนึ่ง']),
+        el('p', {}, [el('q', {}, ['บทพูดใน OOC'])]),
+        el('p', {}, ['ย่อหน้าสอง))']),
+        el('p', {}, ['หลัง']),
+    ]);
+    assert.deepEqual(
+        extractMessageSegments(multiPara, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'ก่อน'], ['narr', 'หลัง']],
+    );
+
+    const mixedInline = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['สวัสดี ((OOC: ', el('q', {}, ['ข้ามบทนี้']), ')) แล้วเจอกัน']),
+    ]);
+    assert.deepEqual(
+        collectMessageSegments(mixedInline, { stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'สวัสดี แล้วเจอกัน']],
+    );
+
+    const speakerQuote = el('q', {}, ['ไปกันเถอะ']);
+    const crossBeforeSpeaker = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['((OOC: เกริ่น']),
+        el('p', {}, ['จบ)) มีนา: ', speakerQuote]),
+    ]);
+    assert.equal(extractQuotePreceding(speakerQuote, crossBeforeSpeaker, { stripOoc: true }), 'มีนา:');
+    const speakerSegs = extractMessageSegments(crossBeforeSpeaker, { author: 'อาร์ต', bot, voices, stripOoc: true });
+    assert.deepEqual(speakerSegs, [
+        { kind: 'narr', text: 'มีนา:', speaker: 'Narrator', voice: voices[4] },
+        { kind: 'quote', text: 'ไปกันเถอะ', speaker: 'มีนา', voice: voices[1] },
+    ]);
+
+    const partialQuote = el('q', {}, ['เริ่มต้น ', el('em', {}, ['((OOC:']), ' กลาง']);
+    const partialRoot = el('div', { class: 'mes_text' }, [
+        el('p', {}, [partialQuote, ' จบ)) ท้าย']),
+    ]);
+    assert.equal(extractQuoteText(partialQuote, partialRoot, { stripOoc: true }), 'เริ่มต้น');
+    assert.equal(extractQuoteText(partialQuote, partialRoot, { stripOoc: false }), 'เริ่มต้น ((OOC: กลาง');
+});
+
+test('preserves raw fenced code blocks for cleanText when OOC is present in the same message', () => {
+    const inlineFence = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['ก่อน ```คำในโค้ด``` ((OOC: ข้าม)) หลัง']),
+    ]);
+    assert.deepEqual(
+        extractMessageSegments(inlineFence, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'ก่อน หลัง']],
+    );
+
+    const multilineFence = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['ก่อน ```js', el('br'), 'คำในโค้ด', el('br'), '``` ((OOC: ข้าม)) หลัง']),
+    ]);
+    assert.deepEqual(
+        extractMessageSegments(multilineFence, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'ก่อน หลัง']],
+    );
+
+    const parenInFence = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['ก่อน ```((not ooc``` หลัง ((OOC: จริง))']),
+    ]);
+    assert.deepEqual(
+        extractMessageSegments(parenInFence, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'ก่อน หลัง']],
+    );
+
+    const emphasizedOoc = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['สวัสดี (*OOC:* พัก) (*OOC* ย่อมาจาก Out of Character)']),
+    ]);
+    assert.deepEqual(
+        collectMessageSegments(emphasizedOoc, { stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'สวัสดี (*OOC* ย่อมาจาก Out of Character)'.replace(/\*/g, '')]],
+    );
+});
+
+test('extractRangeText masks selections inside, crossing, or across multi-paragraph OOC blocks', () => {
+    const innerText = textNode('ข้ามบทนี้');
+    const quote = el('q', {}, [innerText]);
+    const crossP = el('p', {}, ['((OOC: ', quote, '))']);
+    const crossRoot = el('div', { class: 'mes_text' }, [crossP]);
+
+    const innerRange = { startContainer: innerText, startOffset: 0, endContainer: innerText, endOffset: innerText.textContent.length };
+    assert.equal(extractRangeText(crossRoot, innerRange, { stripOoc: true }), '');
+    assert.equal(extractRangeText(crossRoot, innerRange, { stripOoc: false }), 'ข้ามบทนี้');
+
+    const elementRange = { startContainer: crossP, startOffset: 1, endContainer: crossP, endOffset: 2 };
+    assert.equal(extractRangeText(crossRoot, elementRange, { stripOoc: true }), '');
+    assert.equal(extractRangeText(crossRoot, elementRange, { stripOoc: false }), 'ข้ามบทนี้');
+
+    const partialNode = textNode('ก่อน ((OOC: กลาง)) หลัง');
+    const partialRoot = el('div', { class: 'mes_text' }, [el('p', {}, [partialNode])]);
+    assert.equal(extractRangeText(partialRoot, {
+        startContainer: partialNode,
+        startOffset: 0,
+        endContainer: partialNode,
+        endOffset: 14,
+    }, { stripOoc: true }), 'ก่อน');
+    assert.equal(extractRangeText(partialRoot, {
+        startContainer: partialNode,
+        startOffset: 12,
+        endContainer: partialNode,
+        endOffset: partialNode.textContent.length,
+    }, { stripOoc: true }), 'หลัง');
+
+    const multiNode2 = textNode('สอง))');
+    const multiRoot = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['((OOC: หนึ่ง']),
+        el('p', {}, [multiNode2]),
+    ]);
+    assert.equal(extractRangeText(multiRoot, {
+        startContainer: multiNode2,
+        startOffset: 0,
+        endContainer: multiNode2,
+        endOffset: 3,
+    }, { stripOoc: true }), '');
+
+    const normalNode = textNode('(เขาถอนหายใจเบาๆ)');
+    const normalRoot = el('div', { class: 'mes_text' }, [el('p', {}, [normalNode])]);
+    assert.equal(extractRangeText(normalRoot, {
+        startContainer: normalNode,
+        startOffset: 1,
+        endContainer: normalNode,
+        endOffset: normalNode.textContent.length - 1,
+    }, { stripOoc: true }), 'เขาถอนหายใจเบาๆ');
+});
+
+test('expandSegments chunks long segments while preserving metadata and skipping pure-OOC entries', () => {
+    const voice = { id: 'v1', voiceId: 'Charon', style: 'นุ่มนวล' };
+    const segments = [
+        { kind: 'narr', text: '((OOC: skip me))', speaker: 'Narrator', voice },
+        { kind: 'quote', text: 'ประโยคทดสอบหนึ่ง. ประโยคทดสอบสอง. ประโยคทดสอบสาม.', speaker: 'มีนา', voice, style: 'กระซิบ' },
+    ];
+    const expanded = expandSegments(segments, { stripOoc: true, maxChars: 25 });
+    assert.ok(expanded.length >= 2);
+    for (const item of expanded) {
+        assert.equal(item.kind, 'quote');
+        assert.equal(item.speaker, 'มีนา');
+        assert.equal(item.voice, voice);
+        assert.equal(item.style, 'กระซิบ');
+        assert.ok(item.text.length <= 25);
+    }
 });

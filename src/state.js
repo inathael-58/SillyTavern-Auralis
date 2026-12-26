@@ -9,6 +9,7 @@ const DEFAULTS = {
     showNarrationButtons: true,
     showSelectionPopup: true,
     cacheAudio: true,
+    stripOocBlocks: true,
     defaultEnabledForNewBots: false,
 };
 

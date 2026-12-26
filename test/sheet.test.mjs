@@ -188,3 +188,150 @@ test('sheet export shows missing-model message when switched to blank custom mod
     assert.equal(download.disabled, false);
     assert.match(status.textContent, /ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ/);
 });
+
+function makeWavBlob(pcmBytes, sampleRate = 24000) {
+    const buffer = new ArrayBuffer(44 + pcmBytes.length);
+    const view = new DataView(buffer);
+    const write = (offset, text) => {
+        for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+    };
+    write(0, 'RIFF');
+    view.setUint32(4, 36 + pcmBytes.length, true);
+    write(8, 'WAVEfmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    write(36, 'data');
+    view.setUint32(40, pcmBytes.length, true);
+    new Uint8Array(buffer, 44).set(pcmBytes);
+    return new Blob([buffer], { type: 'audio/wav' });
+}
+
+test('sheet aborts play and export before calling API for pure-OOC clip when stripOocBlocks is enabled', async t => {
+    const { shared } = createSheetHarness(t);
+    const voice = { id: 'v1', label: 'Charon', voiceId: 'Charon', style: '' };
+    const settings = {
+        apiKey: 'secret-key',
+        model: DEFAULT_MODEL,
+        customModel: '',
+        playbackRate: 1,
+        stripOocBlocks: true,
+        voices: [voice],
+    };
+    let calls = 0;
+    const audio = {
+        play() { calls += 1; },
+        setPlaybackRate() {},
+        cachedBlob: () => undefined,
+        getBlob() { calls += 1; },
+        getQueueBlobs() { calls += 1; },
+    };
+    const sheet = createSheet({
+        state: { settings: () => settings, save() {} },
+        audio,
+        onError: error => { throw error; },
+    });
+    sheet.open({ speaker: 'Narrator', text: '((OOC: จบตอนที่ 1))', voice });
+
+    const previewBtn = sheet.frame.querySelector('.aur-voice-option');
+    const download = sheet.frame.querySelector('.aur-primary');
+    const status = sheet.frame.querySelector('.aur-status');
+
+    await previewBtn.click();
+    assert.equal(calls, 0);
+    assert.equal(status.textContent, 'ไม่มีข้อความให้อ่านหลังข้าม OOC');
+
+    status.textContent = '';
+    await download.click();
+    assert.equal(calls, 0);
+    assert.equal(shared.length, 0);
+    assert.equal(status.textContent, 'ไม่มีข้อความให้อ่านหลังข้าม OOC');
+});
+
+test('sheet routes long-clip play to miniPlayer and stitches long export with iOS two-tap retention', async t => {
+    const { shared } = createSheetHarness(t);
+    const voice = { id: 'v1', label: 'Charon', voiceId: 'Charon', style: '' };
+    const settings = {
+        apiKey: 'secret-key',
+        model: DEFAULT_MODEL,
+        customModel: '',
+        playbackRate: 1,
+        stripOocBlocks: true,
+        voices: [voice],
+    };
+    const longText = 'ประโยคยาวสำหรับทดสอบแผ่นตัวเลือกเสียงและการรวมไฟล์เสียงหลายท่อน. '.repeat(12).trim();
+    assert.ok(longText.length > 450);
+
+    const miniEvents = [];
+    const forwardedErrors = [];
+    let queueFetchCount = 0;
+    let resolveBlobs;
+    let sheet;
+    const miniPlayer = {
+        hide: () => miniEvents.push('hide'),
+        show: session => miniEvents.push(`show:${session.segments.length}:open=${sheet.isOpen()}`),
+        setProgress: info => miniEvents.push(`progress:${info.index}`),
+        onQueueEnd: info => miniEvents.push(`end:${info.reason}`),
+    };
+    const audio = {
+        play(clip, options) {
+            if (clip.text === longText) {
+                options.onStart?.({ segments: [{ text: 'a' }, { text: 'b' }], speaker: 'Narrator' });
+                options.onError?.(new Error('คิวล้มเหลว'));
+            }
+        },
+        setPlaybackRate() {},
+        cachedBlob: () => undefined,
+        getQueueBlobs(segments, { onProgress }) {
+            queueFetchCount += 1;
+            onProgress?.({ index: 0, total: segments.length });
+            return new Promise(resolve => { resolveBlobs = () => resolve({ blobs: segments.map((_, i) => makeWavBlob([i, 1, 2, 3], 1000)) }); });
+        },
+    };
+    sheet = createSheet({
+        state: { settings: () => settings, save() {} },
+        audio,
+        miniPlayer,
+        onError: (where, error) => forwardedErrors.push([where, error.message]),
+    });
+
+    // Short clip (no onStart) keeps the sheet open for voice/style comparison.
+    sheet.open({ speaker: 'Narrator', text: 'สวัสดี', voice });
+    await sheet.frame.querySelector('.aur-voice-option').click();
+    assert.equal(sheet.isOpen(), true);
+    assert.deepEqual(miniEvents, ['hide']);
+
+    // Long clip auto-closes the sheet before showing miniPlayer and forwards post-close errors.
+    miniEvents.length = 0;
+    sheet.open({ speaker: 'Narrator', text: longText, voice });
+    await sheet.frame.querySelector('.aur-voice-option').click();
+    assert.equal(sheet.isOpen(), false);
+    assert.deepEqual(miniEvents, ['hide', 'show:2:open=false']);
+    assert.deepEqual(forwardedErrors, [['เล่นเสียงไม่ได้', 'คิวล้มเหลว']]);
+
+    sheet.open({ speaker: 'Narrator', text: longText, voice });
+    const download = sheet.frame.querySelector('.aur-primary');
+    const status = sheet.frame.querySelector('.aur-status');
+
+    // Simulate iOS userActivation expiring while stitching.
+    Object.defineProperty(globalThis.navigator, 'userActivation', { configurable: true, value: { isActive: false } });
+    const firstExport = download.click();
+    assert.equal(queueFetchCount, 1);
+    resolveBlobs();
+    await firstExport;
+    assert.equal(shared.length, 0);
+    assert.match(status.textContent, /แตะส่งออกอีกครั้ง/);
+
+    // Second tap reuses stitched blob without refetching.
+    Object.defineProperty(globalThis.navigator, 'userActivation', { configurable: true, value: { isActive: true } });
+    await download.click();
+    assert.equal(queueFetchCount, 1);
+    assert.equal(shared.length, 1);
+    const bytes = new Uint8Array(await shared[0].files[0].arrayBuffer());
+    assert.equal(String.fromCharCode(...bytes.slice(0, 4)), 'RIFF');
+    assert.equal(String.fromCharCode(...bytes.slice(8, 12)), 'WAVE');
+});

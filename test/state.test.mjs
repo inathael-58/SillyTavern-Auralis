@@ -48,10 +48,19 @@ test('hydrates model, playbackRate, voices, bots, and toggles in an empty extens
         showNarrationButtons: true,
         showSelectionPopup: true,
         cacheAudio: true,
+        stripOocBlocks: true,
         defaultEnabledForNewBots: false,
         voices: [],
         bots: {},
     });
+});
+
+test('stripOocBlocks defaults to true when undefined and preserves explicit false', () => {
+    const missing = createTestState({ extensionSettings: { auralis: { apiKey: 'k' } } });
+    assert.equal(missing.settings().stripOocBlocks, true);
+
+    const disabled = createTestState({ extensionSettings: { auralis: { stripOocBlocks: false } } });
+    assert.equal(disabled.settings().stripOocBlocks, false);
 });
 
 test('normalizes invalid model and playbackRate values on hydration', () => {
