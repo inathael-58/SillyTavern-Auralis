@@ -2,12 +2,12 @@ import { createDiagnostics } from './diagnostics.js';
 import { installThemePalette } from './theme-palette.js';
 import { createAudio } from './src/audio.js';
 import { createChatControls, createMiniPlayer } from './src/dom.js';
-import { isNewerVersion, resolveModel } from './src/lib.js';
+import { NO_TEXT_AFTER_OOC_ERROR, NO_TEXT_ERROR, isNewerVersion, resolveModel } from './src/lib.js';
 import { mountSettings } from './src/settings-ui.js';
 import { createSheet } from './src/sheet.js';
 import { createState } from './src/state.js';
 
-const VERSION = '0.2.2';
+const VERSION = '0.2.3';
 const BASE_URL = new URL('.', import.meta.url);
 const FILES = [
     'manifest.json',
@@ -24,7 +24,6 @@ const FILES = [
     'src/state.js',
 ];
 const NO_VOICE = 'ยังไม่มีเสียงในคลัง · เพิ่มเสียงในหน้าตั้งค่า Auralis';
-const NO_TEXT = 'ไม่มีข้อความให้อ่าน';
 
 function init() {
     const getContext = () => globalThis.SillyTavern.getContext();
@@ -38,13 +37,14 @@ function init() {
     let versionToastShown = false;
     let settings;
 
+    const miniPlayer = createMiniPlayer({ state, audio });
     const sheet = createSheet({
         state,
         audio,
+        miniPlayer,
         onError: (where, error) => diagnostics.reportError(where, error),
         onSettingsChange: () => settings?.refreshControls(),
     });
-    const miniPlayer = createMiniPlayer({ state, audio });
     const diagnostics = createDiagnostics({
         name: 'Auralis',
         version: VERSION,
@@ -68,6 +68,7 @@ function init() {
                 'queue=' + (audio.isQueueActive() ? 'active' : 'idle'),
                 'voices=' + current.voices.length,
                 'cache=' + current.cacheAudio,
+                'stripOoc=' + current.stripOocBlocks,
                 'quote=' + current.showQuoteButtons,
                 'narration=' + current.showNarrationButtons,
                 'selection=' + current.showSelectionPopup,
@@ -140,39 +141,43 @@ function init() {
                     toast(NO_VOICE);
                     return;
                 }
+                if (!clip.text) {
+                    toast(clip.emptyAfterOoc ? NO_TEXT_AFTER_OOC_ERROR : NO_TEXT_ERROR);
+                    return;
+                }
                 miniPlayer.hide();
                 audio.play(clip, {
                     target,
                     setStatus,
+                    onStart: session => miniPlayer.show(session),
+                    onProgress: progress => miniPlayer.setProgress(progress),
+                    onEnd: info => miniPlayer.onQueueEnd(info),
                     onError: error => diagnostics.reportError('เล่นเสียงไม่ได้', error),
                 });
             },
             playMessage(message, target, setStatus) {
                 if (!message?.segments?.length) {
-                    toast(NO_TEXT);
+                    toast(message?.emptyAfterOoc ? NO_TEXT_AFTER_OOC_ERROR : NO_TEXT_ERROR);
                     return;
                 }
                 if (!message.segments.every(segment => segment.voice)) {
                     toast(NO_VOICE);
                     return;
                 }
-                const started = audio.playQueue(message.segments, {
+                audio.playQueue(message.segments, {
                     target,
+                    speaker: message.speaker,
                     setStatus,
+                    onStart: session => miniPlayer.show(session),
                     onProgress: progress => miniPlayer.setProgress(progress),
                     onEnd: info => miniPlayer.onQueueEnd(info),
                     onError: error => diagnostics.reportError('เล่นเสียงทั้งข้อความไม่ได้', error),
                 });
-                if (started) {
-                    miniPlayer.show({
-                        segments: message.segments,
-                        speaker: message.speaker,
-                    });
-                }
             },
             open(clip, target) {
-                if (clip.voice) sheet.open(clip, target);
-                else toast(NO_VOICE);
+                if (!clip.voice) toast(NO_VOICE);
+                else if (!clip.text) toast(clip.emptyAfterOoc ? NO_TEXT_AFTER_OOC_ERROR : NO_TEXT_ERROR);
+                else sheet.open(clip, target);
             },
         });
 

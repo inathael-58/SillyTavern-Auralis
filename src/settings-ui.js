@@ -198,6 +198,7 @@ export function mountSettings({ host, state, audio, diagnostics, version, update
         showNarrationButtons: 'ปุ่มท้ายบรรยาย (<p>)',
         showSelectionPopup: 'ลากคลุมเพื่ออ่าน',
         cacheAudio: 'แคชเสียงในเซสชัน',
+        stripOocBlocks: 'ข้ามข้อความ OOC',
         defaultEnabledForNewBots: 'เปิดอัตโนมัติสำหรับบอทใหม่',
     };
     for (const [name, label] of Object.entries(toggles)) {

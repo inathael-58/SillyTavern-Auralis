@@ -2,10 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     CUSTOM_MODEL_VALUE,
+    DEFAULT_MAX_CHUNK_CHARS,
     DEFAULT_MODEL,
     buildCacheKey,
+    chunkText,
     cleanText,
     collectMessageSegments,
+    expandSegments,
     extractMessageSegments,
     extractQuotePreceding,
     extractQuoteSpeaker,
@@ -15,6 +18,7 @@ import {
     resolveModel,
     resolveSpeaker,
     stitchWavBuffers,
+    stripOocText,
     wavFilename,
 } from '../src/lib.js';
 
@@ -287,4 +291,145 @@ test('builds a timestamped wav filename safe for Thai names and paths', () => {
     const date = new Date(2026, 0, 2, 3, 4, 5);
     assert.equal(wavFilename(' มีนา / ผู้เล่า: * ', date), 'auralis_มีนา_ผู้เล่า_20260102_030405.wav');
     assert.equal(wavFilename('../', date), 'auralis_clip_20260102_030405.wav');
+});
+
+test('stripOocText removes explicit OOC markers while preserving normal parens, brackets, and spacing', () => {
+    assert.equal(stripOocText('((ขอพักฉากนี้ก่อนนะ))'), '');
+    assert.equal(stripOocText('((OOC: พักสักครู่))'), '');
+    assert.equal(stripOocText('(OOC: พักก่อน)'), '');
+    assert.equal(stripOocText('(ooc - side note)'), '');
+    assert.equal(stripOocText('(OOC：โน้ตแบบโคลอนเต็ม)'), '');
+    assert.equal(stripOocText('(OOC)'), '');
+    assert.equal(stripOocText('[OOC: จบฉาก]'), '');
+    assert.equal(stripOocText('[ooc - end]'), '');
+    assert.equal(stripOocText('[OOC：จบ]'), '');
+    assert.equal(stripOocText('[OOC]'), '');
+    assert.equal(stripOocText('สวัสดี((OOC: โน้ต\nหลายบรรทัด))ครับ'), 'สวัสดีครับ');
+    assert.equal(stripOocText('Hello ((OOC: nested (detail))) world'), 'Hello world');
+    assert.equal(stripOocText('ก่อน (OOC: หมายเหตุ (ย่อย)) หลัง'), 'ก่อน หลัง');
+    assert.equal(stripOocText('ก่อน [OOC: รายละเอียด [ย่อย]] หลัง'), 'ก่อน หลัง');
+    assert.equal(stripOocText('บรรทัดหนึ่ง\n((OOC: ข้าม))\nบรรทัดสอง'), 'บรรทัดหนึ่ง\nบรรทัดสอง');
+    assert.equal(stripOocText('  ((OOC: เว้นวรรค))  '), '');
+
+    // Normal narrative parentheses, brackets, and similar words must remain intact.
+    assert.equal(stripOocText('(เขาถอนหายใจเบาๆ)'), '(เขาถอนหายใจเบาๆ)');
+    assert.equal(stripOocText('[ห้องสมุดชั้นสอง]'), '[ห้องสมุดชั้นสอง]');
+    assert.equal(stripOocText('(oocyte) และ [room]'), '(oocyte) และ [room]');
+    assert.equal(stripOocText('ข้อความปกติ (ยังมีอยู่) [ครบถ้วน]'), 'ข้อความปกติ (ยังมีอยู่) [ครบถ้วน]');
+    assert.equal(stripOocText('((ไม่ปิดวงเล็บ'), '((ไม่ปิดวงเล็บ');
+});
+
+test('cleanText keeps OOC by default and strips OOC including wrapped HTML/markdown when enabled', () => {
+    const sample = 'สวัสดี <em>((OOC: จบ))</em> (*OOC:* ซ่อน) (เขาถอนหายใจเบาๆ)';
+    assert.equal(cleanText(sample), 'สวัสดี ((OOC: จบ)) (OOC: ซ่อน) (เขาถอนหายใจเบาๆ)');
+    assert.equal(cleanText(sample, { stripOoc: true }), 'สวัสดี (เขาถอนหายใจเบาๆ)');
+    assert.equal(cleanText('<p>((OOC: จบตอน))</p>', { stripOoc: true }), '');
+});
+
+test('chunkText handles short input, Thai sentences, run-on Thai words, surrogates, and no-Segmenter fallback', () => {
+    assert.deepEqual(chunkText('   '), []);
+    assert.deepEqual(chunkText('สั้นๆ', DEFAULT_MAX_CHUNK_CHARS), ['สั้นๆ']);
+
+    const sentences = [
+        'มีนาเดินเข้ามาในห้องสมุดเงียบๆ. ',
+        'แสงแดดยามบ่ายส่องผ่านหน้าต่างบานใหญ่. ',
+        'เธอยิ้มเล็กน้อยก่อนวางหนังสือลงบนโต๊ะไม้.',
+    ].join('');
+    const sentChunks = chunkText(sentences, 60);
+    assert.ok(sentChunks.length >= 2);
+    for (const chunk of sentChunks) {
+        assert.ok(chunk.length > 0 && chunk.length <= 60);
+    }
+    assert.equal(sentChunks.join(' ').replace(/\s+/g, ' '), sentences.replace(/\s+/g, ' '));
+
+    const runOn = 'วันนี้อากาศแจ่มใสมากเลยนะครับผมจึงเดินเล่นริมแม่น้ำอย่างสบายใจ'.repeat(5);
+    const wordChunks = chunkText(runOn, 50);
+    assert.ok(wordChunks.length >= 3);
+    const expectedWords = Array.from(new Intl.Segmenter('th', { granularity: 'word' }).segment(runOn), part => part.segment);
+    let rebuilt = '';
+    for (const chunk of wordChunks) {
+        assert.ok(chunk.length > 0 && chunk.length <= 50);
+        rebuilt += chunk;
+    }
+    assert.equal(rebuilt, runOn);
+    // Ensure every split boundary aligns with a Thai word boundary.
+    const validBoundaries = new Set([0]);
+    let pos = 0;
+    for (const word of expectedWords) {
+        pos += word.length;
+        validBoundaries.add(pos);
+    }
+    let cursor = 0;
+    for (const chunk of wordChunks) {
+        cursor += chunk.length;
+        assert.equal(validBoundaries.has(cursor), true, 'Split occurred mid-word at offset ' + cursor);
+    }
+
+    const longUrl = 'https://example.com/' + 'a'.repeat(80);
+    const urlChunks = chunkText(longUrl, 30);
+    assert.ok(urlChunks.length >= 3);
+    assert.equal(urlChunks.join(''), longUrl);
+    for (const chunk of urlChunks) assert.ok(chunk.length <= 30);
+
+    const emojis = '😀'.repeat(12);
+    const emojiChunks = chunkText(emojis, 5);
+    for (const chunk of emojiChunks) {
+        assert.ok(chunk.length > 0 && chunk.length <= 5);
+        // No lone UTF-16 surrogates.
+        assert.equal(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(chunk), false);
+    }
+    assert.equal(emojiChunks.join(''), emojis);
+
+    // Fallback when Intl.Segmenter is unavailable.
+    const originalSegmenter = Intl.Segmenter;
+    try {
+        Object.defineProperty(Intl, 'Segmenter', { value: undefined, configurable: true, writable: true });
+        const fallback = chunkText('alpha beta gamma delta epsilon zeta', 15);
+        assert.ok(fallback.length >= 2);
+        for (const chunk of fallback) assert.ok(chunk.length > 0 && chunk.length <= 15);
+    } finally {
+        Object.defineProperty(Intl, 'Segmenter', { value: originalSegmenter, configurable: true, writable: true });
+    }
+});
+
+test('extractMessageSegments and collectMessageSegments omit pure-OOC blocks when stripOoc is true', () => {
+    const quote = el('q', {}, ['ไปกันเถอะ']);
+    const root = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['((OOC: จบตอนที่ 1))']),
+        el('p', {}, [el('q', {}, ['[OOC: ทดสอบ]'])]),
+        el('p', {}, ['มีนา: ((OOC: note)) ', quote]),
+        el('p', {}, ['(เขาถอนหายใจเบาๆ)']),
+    ]);
+
+    assert.equal(extractQuotePreceding(quote, root, { stripOoc: true }), 'มีนา:');
+    assert.equal(extractQuotePreceding(quote, root, { stripOoc: false }), 'มีนา: ((OOC: note))');
+
+    const stripped = extractMessageSegments(root, { author: 'อาร์ต', bot, voices, stripOoc: true });
+    assert.deepEqual(stripped, [
+        { kind: 'narr', text: 'มีนา:', speaker: 'Narrator', voice: voices[4] },
+        { kind: 'quote', text: 'ไปกันเถอะ', speaker: 'มีนา', voice: voices[1] },
+        { kind: 'narr', text: '(เขาถอนหายใจเบาๆ)', speaker: 'Narrator', voice: voices[4] },
+    ]);
+
+    const kept = collectMessageSegments(root, { stripOoc: false });
+    assert.equal(kept.length, 5);
+    assert.equal(kept[0].text, '((OOC: จบตอนที่ 1))');
+    assert.equal(kept[1].text, '[OOC: ทดสอบ]');
+});
+
+test('expandSegments chunks long segments while preserving metadata and skipping pure-OOC entries', () => {
+    const voice = { id: 'v1', voiceId: 'Charon', style: 'นุ่มนวล' };
+    const segments = [
+        { kind: 'narr', text: '((OOC: skip me))', speaker: 'Narrator', voice },
+        { kind: 'quote', text: 'ประโยคทดสอบหนึ่ง. ประโยคทดสอบสอง. ประโยคทดสอบสาม.', speaker: 'มีนา', voice, style: 'กระซิบ' },
+    ];
+    const expanded = expandSegments(segments, { stripOoc: true, maxChars: 25 });
+    assert.ok(expanded.length >= 2);
+    for (const item of expanded) {
+        assert.equal(item.kind, 'quote');
+        assert.equal(item.speaker, 'มีนา');
+        assert.equal(item.voice, voice);
+        assert.equal(item.style, 'กระซิบ');
+        assert.ok(item.text.length <= 25);
+    }
 });

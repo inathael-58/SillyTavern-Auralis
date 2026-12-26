@@ -10,6 +10,7 @@ test('manifest.json version matches VERSION in index.js and all reload FILES exi
     const versionMatch = indexSrc.match(/const VERSION = '([^']+)';/);
     assert.ok(versionMatch, 'index.js must declare const VERSION');
     assert.equal(manifest.version, versionMatch[1], 'manifest.json version must match index.js VERSION');
+    assert.equal(manifest.version, '0.2.3', 'expected release version 0.2.3');
     assert.equal(manifest.js, 'index.js');
     assert.equal(manifest.css, 'style.css');
 
@@ -42,6 +43,7 @@ test('model selector option labels stay within 20 chars for iPhone WebKit', () =
 });
 
 test('isNewerVersion compares semver strings accurately', () => {
+    assert.equal(isNewerVersion('0.2.3', '0.2.2'), true);
     assert.equal(isNewerVersion('0.2.1', '0.2.0'), true);
     assert.equal(isNewerVersion('0.10.0', '0.2.9'), true);
     assert.equal(isNewerVersion('v0.2.1', '0.2.0'), true);

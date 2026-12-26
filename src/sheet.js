@@ -1,15 +1,18 @@
 import { exportWav } from './audio.js';
 import { button, setButtonStatus } from './dom.js';
 import {
+    NO_TEXT_AFTER_OOC_ERROR,
+    NO_TEXT_ERROR,
     PLAYBACK_RATES,
     STYLE_PRESETS,
-    buildCacheKey,
+    chunkText,
     cleanText,
     normalizePlaybackRate,
     resolveModel,
+    stitchWavBuffers,
 } from './lib.js';
 
-export function createSheet({ state, audio, onError, onSettingsChange }) {
+export function createSheet({ state, audio, miniPlayer, onError, onSettingsChange }) {
     const overlay = document.createElement('div');
     overlay.id = 'aur_sheet';
     overlay.hidden = true;
@@ -54,9 +57,19 @@ export function createSheet({ state, audio, onError, onSettingsChange }) {
     }
 
     function render(clip) {
+        function resolveSheetText() {
+            const stripOoc = !!state.settings().stripOocBlocks;
+            const raw = cleanText(clip.text, { stripOoc: false });
+            const cleaned = stripOoc ? cleanText(clip.text, { stripOoc: true }) : raw;
+            if (!cleaned) {
+                return { text: '', error: raw && stripOoc ? NO_TEXT_AFTER_OOC_ERROR : NO_TEXT_ERROR };
+            }
+            return { text: cleaned, error: '' };
+        }
+
         const preview = document.createElement('p');
         preview.className = 'aur-preview';
-        preview.textContent = clip.text;
+        preview.textContent = resolveSheetText().text || cleanText(clip.text, { stripOoc: false }) || clip.text;
         const current = document.createElement('p');
         const voices = document.createElement('div');
         voices.className = 'aur-voice-list';
@@ -157,6 +170,23 @@ export function createSheet({ state, audio, onError, onSettingsChange }) {
 
         const activeVoice = () => ({ ...voice, style: styleInput.value.trim() });
 
+        function playSheetClip(control) {
+            const { text, error } = resolveSheetText();
+            if (error) {
+                status.textContent = error;
+                return;
+            }
+            miniPlayer?.hide();
+            audio.play({ ...clip, text, voice: activeVoice() }, {
+                target: control,
+                setStatus: value => setButtonStatus(control, value),
+                onStart: session => miniPlayer?.show(session),
+                onProgress: progress => miniPlayer?.setProgress(progress),
+                onEnd: info => miniPlayer?.onQueueEnd(info),
+                onError: err => { status.textContent = err.message; },
+            });
+        }
+
         function markVoice() {
             current.textContent = 'เสียงที่ใช้ · ' + voice.label;
             for (const [choice, control] of voiceButtons) {
@@ -177,11 +207,7 @@ export function createSheet({ state, audio, onError, onSettingsChange }) {
                 if (changed) invalidatePrepared();
                 else status.textContent = '';
                 markVoice();
-                audio.play({ ...clip, voice: activeVoice() }, {
-                    target: control,
-                    setStatus: value => setButtonStatus(control, value),
-                    onError: error => { status.textContent = error.message; },
-                });
+                playSheetClip(control);
             });
             voices.append(control);
         }
@@ -190,53 +216,95 @@ export function createSheet({ state, audio, onError, onSettingsChange }) {
         const previewPlay = button('ทดสอบ', 'fa-volume-high', 'menu_button aur-voice-option');
         previewPlay.addEventListener('click', () => {
             status.textContent = '';
-            audio.play({ ...clip, voice: activeVoice() }, {
-                target: previewPlay,
-                setStatus: value => setButtonStatus(previewPlay, value),
-                onError: error => { status.textContent = error.message; },
-            });
+            playSheetClip(previewPlay);
         });
 
         const download = button('ส่งออก (.wav)', 'fa-download', 'menu_button aur-primary');
         download.addEventListener('click', async () => {
-            const selected = { ...clip, voice: activeVoice() };
+            const { text, error } = resolveSheetText();
+            if (error) {
+                status.textContent = error;
+                return;
+            }
+            const selected = { ...clip, text, voice: activeVoice() };
+            const chunks = chunkText(text);
             const request = new AbortController();
             exportRequest = request;
             download.disabled = true;
             status.textContent = '';
-            try {
-                const initial = state.settings();
-                const apiKey = initial.apiKey;
-                const model = resolveModel(initial);
-                const key = model
-                    ? buildCacheKey(model, selected.voice.voiceId, selected.voice.style, cleanText(selected.text))
-                    : '';
-                if (!model || prepared?.key !== key) prepared = undefined;
-                let blob = prepared?.blob ?? audio.cachedBlob(selected);
-                if (!blob) {
-                    if (model) status.textContent = 'กำลังเตรียมไฟล์เสียง...';
-                    blob = await audio.getBlob(selected, request.signal);
-                }
-                if (request.signal.aborted) return;
+
+            const initial = state.settings();
+            const apiKey = initial.apiKey;
+            const model = resolveModel(initial);
+            const connectionUnchanged = () => {
                 const latest = state.settings();
                 const currentModel = resolveModel(latest);
                 if (currentModel !== model) {
                     status.textContent = currentModel
                         ? 'เปลี่ยนโมเดลแล้ว · แตะส่งออกอีกครั้ง'
                         : 'ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ';
-                    return;
+                    return false;
                 }
                 if (latest.apiKey !== apiKey) {
                     status.textContent = 'เปลี่ยน API Key แล้ว · แตะส่งออกอีกครั้ง';
+                    return false;
+                }
+                return true;
+            };
+
+            try {
+                const key = model
+                    ? JSON.stringify([model, apiKey, selected.voice.voiceId, selected.voice.style, chunks])
+                    : '';
+                if (!model || prepared?.key !== key) prepared = undefined;
+
+                if (chunks.length === 1) {
+                    const single = { ...selected, text: chunks[0] };
+                    let blob = prepared?.blob ?? audio.cachedBlob(single);
+                    if (!blob) {
+                        if (model) status.textContent = 'กำลังเตรียมไฟล์เสียง...';
+                        blob = await audio.getBlob(single, request.signal);
+                    }
+                    if (request.signal.aborted) return;
+                    if (!connectionUnchanged()) return;
+                    prepared = { key, blob };
+                } else if (!prepared) {
+                    if (!model) throw new Error('ใส่ชื่อโมเดลเสียงในการเชื่อมต่อ');
+                    const chunkSegments = chunks.map(chunk => ({
+                        kind: clip.kind ?? 'narr',
+                        speaker: clip.speaker,
+                        voice: selected.voice,
+                        text: chunk,
+                    }));
+                    const { blobs } = await audio.getQueueBlobs(chunkSegments, {
+                        signal: request.signal,
+                        onProgress({ index, total }) {
+                            if (!request.signal.aborted) {
+                                status.textContent = 'กำลังเตรียมไฟล์เสียง (' + (index + 1) + '/' + total + ')...';
+                            }
+                        },
+                    });
+                    if (request.signal.aborted) return;
+                    if (!connectionUnchanged()) return;
+                    const buffers = await Promise.all(blobs.map(item => item.arrayBuffer()));
+                    if (request.signal.aborted) return;
+                    if (!connectionUnchanged()) return;
+                    prepared = { key, blob: stitchWavBuffers(buffers, 180) };
+                } else if (!connectionUnchanged()) {
                     return;
                 }
-                prepared = { key, blob };
+
                 status.textContent = '';
                 if (!await exportWav(prepared.blob, clip.speaker) && !request.signal.aborted) {
                     status.textContent = 'ไฟล์พร้อมแล้ว · แตะส่งออกอีกครั้งเพื่อเปิดเมนูแชร์';
                 }
             } catch (error) {
-                if (!request.signal.aborted) status.textContent = error.message;
+                if (request.signal.aborted) return;
+                if (error?.name === 'AbortError') {
+                    if (connectionUnchanged()) status.textContent = '';
+                    return;
+                }
+                status.textContent = error.message;
             } finally {
                 if (exportRequest === request) {
                     exportRequest = undefined;

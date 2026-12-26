@@ -11,6 +11,12 @@ export const TTS_MODELS = Object.freeze([
 
 export const PLAYBACK_RATES = Object.freeze([0.85, 1, 1.15, 1.25]);
 export const STYLE_PRESETS = Object.freeze(['กระซิบ', 'นุ่มนวล', 'เข้มขรึม', 'เศร้า', 'ตื่นเต้น']);
+export const DEFAULT_MAX_CHUNK_CHARS = 450;
+export const NO_TEXT_ERROR = 'ไม่มีข้อความให้อ่าน';
+export const NO_TEXT_AFTER_OOC_ERROR = 'ไม่มีข้อความให้อ่านหลังข้าม OOC';
+
+const OOC_PAREN_RE = /\(\s*ooc(?=\s*\)|(?:\s*[:：\-–—]|\s+))/iy;
+const OOC_BRACKET_RE = /\[\s*ooc(?=\s*\]|(?:\s*[:：\-–—]|\s+))/iy;
 
 const EXCLUDED_TAGS = new Set([
     'script',
@@ -42,15 +48,227 @@ const BLOCK_TAGS = new Set([
     'summary',
 ]);
 
-export function cleanText(text) {
-    return String(text ?? '')
+function scanBalancedClose(source, start, openChar, closeChar) {
+    let depth = 0;
+    let firstClose = -1;
+    for (let j = start; j < source.length; j++) {
+        const ch = source[j];
+        if (ch === openChar) {
+            depth += 1;
+        } else if (ch === closeChar) {
+            if (firstClose === -1) firstClose = j;
+            if (depth === 0) return j + 1;
+            depth -= 1;
+        }
+    }
+    return firstClose === -1 ? -1 : firstClose + 1;
+}
+
+function scanDoubleParenClose(source, start) {
+    let depth = 0;
+    let firstDoubleClose = -1;
+    for (let j = start; j < source.length; j++) {
+        const ch = source[j];
+        if (ch === '(') {
+            depth += 1;
+        } else if (ch === ')') {
+            if (source[j + 1] === ')') {
+                if (firstDoubleClose === -1) firstDoubleClose = j;
+                if (depth === 0) return j + 2;
+            }
+            if (depth > 0) depth -= 1;
+        }
+    }
+    return firstDoubleClose === -1 ? -1 : firstDoubleClose + 2;
+}
+
+function joinAfterRemoval(left, right) {
+    if (!left) return right.replace(/^(?:[ \t]*\r?\n)*[ \t]*/, '');
+    if (!right) return left.replace(/[ \t]*(?:\r?\n[ \t]*)*$/, '');
+
+    const leftLineEnd = /[ \t]*\r?\n[ \t]*$/.test(left);
+    const rightLineStart = /^[ \t]*\r?\n/.test(right);
+    if (leftLineEnd && rightLineStart) {
+        if (/\r?\n[ \t]*\r?\n[ \t]*$/.test(left)) {
+            return left.replace(/[ \t]*$/, '') + right.replace(/^(?:[ \t]*\r?\n)+/, '');
+        }
+        return left.replace(/[ \t]*$/, '') + right.replace(/^[ \t]*\r?\n/, '');
+    }
+    if (leftLineEnd) return left.replace(/[ \t]*$/, '') + right.replace(/^[ \t]+/, '');
+    if (rightLineStart) return left.replace(/[ \t]+$/, '') + right;
+
+    const leftSpace = /[ \t]+$/.test(left);
+    const rightSpace = /^[ \t]+/.test(right);
+    if (leftSpace && rightSpace) return left.replace(/[ \t]+$/, ' ') + right.replace(/^[ \t]+/, '');
+    if (leftSpace) return left.replace(/[ \t]+$/, ' ') + right;
+    if (rightSpace) return left + right.replace(/^[ \t]+/, ' ');
+    return left + right;
+}
+
+export function stripOocText(text) {
+    const source = String(text ?? '');
+    if (!source) return '';
+
+    const pieces = [];
+    let cursor = 0;
+    let i = 0;
+    let noDoubleClose = false;
+    let noSingleParenClose = false;
+    let noBracketClose = false;
+
+    while (i < source.length) {
+        const ch = source[i];
+        let end = -1;
+
+        if (ch === '(') {
+            if (!noDoubleClose && source[i + 1] === '(') {
+                end = scanDoubleParenClose(source, i + 2);
+                if (end === -1) noDoubleClose = true;
+            }
+            if (end === -1 && !noSingleParenClose) {
+                OOC_PAREN_RE.lastIndex = i;
+                const match = OOC_PAREN_RE.exec(source);
+                if (match) {
+                    end = scanBalancedClose(source, i + match[0].length, '(', ')');
+                    if (end === -1) noSingleParenClose = true;
+                }
+            }
+        } else if (ch === '[' && !noBracketClose) {
+            OOC_BRACKET_RE.lastIndex = i;
+            const match = OOC_BRACKET_RE.exec(source);
+            if (match) {
+                end = scanBalancedClose(source, i + match[0].length, '[', ']');
+                if (end === -1) noBracketClose = true;
+            }
+        }
+
+        if (end !== -1) {
+            pieces.push(source.slice(cursor, i));
+            cursor = end;
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+
+    pieces.push(source.slice(cursor));
+    if (pieces.length === 1) return source;
+
+    if (!/\S/.test(pieces[0])) pieces[0] = '';
+    if (!/\S/.test(pieces[pieces.length - 1])) pieces[pieces.length - 1] = '';
+
+    let out = pieces[0];
+    for (let index = 1; index < pieces.length; index++) {
+        out = joinAfterRemoval(out, pieces[index]);
+    }
+    return out;
+}
+
+export function cleanText(text, { stripOoc = false } = {}) {
+    let cleaned = String(text ?? '')
         .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
         .replace(/(?:\x60{3,}|~{3,})[\s\S]*?(?:\x60{3,}|~{3,}|$)/g, ' ')
         .replace(/<(hud|code|pre|script|style|think|hidden|details)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
         .replace(/<(?:\/?[a-z][\w:-]*)\b[^>]*>/gi, ' ')
-        .replace(/[*_\x60]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
+        .replace(/[*_\x60]/g, '');
+    if (stripOoc) cleaned = stripOocText(cleaned);
+    return cleaned.replace(/\s+/g, ' ').trim();
+}
+
+function splitCodePoints(token, limit) {
+    const chunks = [];
+    let current = '';
+    for (const char of Array.from(token)) {
+        if (current && current.length + char.length > limit) {
+            const trimmed = current.trim();
+            if (trimmed) chunks.push(trimmed);
+            current = char;
+        } else {
+            current += char;
+        }
+    }
+    const tail = current.trim();
+    if (tail) chunks.push(tail);
+    return chunks;
+}
+
+function packSegments(pieces, limit, onOversized) {
+    const chunks = [];
+    let current = '';
+
+    for (const rawPiece of pieces) {
+        if (!rawPiece) continue;
+        if (!current) {
+            const start = rawPiece.trimStart();
+            if (!start) continue;
+            const trimmedStart = start.trim();
+            if (trimmedStart.length > limit) {
+                chunks.push(...onOversized(trimmedStart, limit));
+            } else {
+                current = start;
+            }
+            continue;
+        }
+
+        if ((current + rawPiece).trim().length <= limit) {
+            current += rawPiece;
+            continue;
+        }
+
+        const flushed = current.trim();
+        if (flushed) chunks.push(flushed);
+        current = '';
+
+        const start = rawPiece.trimStart();
+        if (!start) continue;
+        const trimmedStart = start.trim();
+        if (trimmedStart.length > limit) {
+            chunks.push(...onOversized(trimmedStart, limit));
+        } else {
+            current = start;
+        }
+    }
+
+    const tail = current.trim();
+    if (tail) chunks.push(tail);
+    return chunks;
+}
+
+export function chunkText(text, maxChars = DEFAULT_MAX_CHUNK_CHARS) {
+    const trimmed = String(text ?? '').trim();
+    if (!trimmed) return [];
+
+    const parsed = Number(maxChars);
+    const limit = Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : DEFAULT_MAX_CHUNK_CHARS;
+    if (trimmed.length <= limit) return [trimmed];
+
+    const hasSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function';
+    const splitWords = sentence => {
+        const words = hasSegmenter
+            ? Array.from(new Intl.Segmenter('th', { granularity: 'word' }).segment(sentence), part => part.segment)
+            : sentence.split(/(\s+)/);
+        return packSegments(words, limit, splitCodePoints);
+    };
+
+    if (!hasSegmenter) return splitWords(trimmed);
+
+    const sentences = Array.from(
+        new Intl.Segmenter('th', { granularity: 'sentence' }).segment(trimmed),
+        part => part.segment,
+    );
+    return packSegments(sentences, limit, splitWords);
+}
+
+export function expandSegments(segments, { stripOoc = false, maxChars = DEFAULT_MAX_CHUNK_CHARS } = {}) {
+    const out = [];
+    for (const segment of Array.isArray(segments) ? segments : []) {
+        const cleaned = cleanText(segment?.text, { stripOoc });
+        if (!cleaned) continue;
+        for (const chunk of chunkText(cleaned, maxChars)) {
+            out.push({ ...segment, text: chunk });
+        }
+    }
+    return out;
 }
 
 export function resolveModel(settings) {
@@ -159,7 +377,7 @@ export function extractQuoteSpeaker(quote, root = null) {
     return '';
 }
 
-export function extractQuotePreceding(quote, root = null) {
+export function extractQuotePreceding(quote, root = null, { stripOoc = false } = {}) {
     if (!quote) return '';
     let container = quote.parentElement ?? quote.parentNode ?? null;
     while (container && container !== root) {
@@ -198,10 +416,10 @@ export function extractQuotePreceding(quote, root = null) {
     }
 
     walk(container, true);
-    return found ? cleanText(parts.join('')) : '';
+    return found ? cleanText(parts.join(''), { stripOoc }) : '';
 }
 
-export function collectMessageSegments(root) {
+export function collectMessageSegments(root, { stripOoc = false } = {}) {
     const segments = [];
     let narrBuffer = [];
     let blockPreceding = [];
@@ -210,7 +428,7 @@ export function collectMessageSegments(root) {
     let endsWithBreak = false;
 
     function flushNarration(beforeQuote = false) {
-        const text = cleanText(narrBuffer.join(''));
+        const text = cleanText(narrBuffer.join(''), { stripOoc });
         if (text) {
             segments.push({
                 kind: 'narr',
@@ -260,14 +478,14 @@ export function collectMessageSegments(root) {
             flushNarration(true);
             const parts = [];
             for (const child of childList(node)) collectPlainText(child, parts);
-            const text = cleanText(parts.join(''));
+            const text = cleanText(parts.join(''), { stripOoc });
             if (text) {
                 segments.push({
                     kind: 'quote',
                     text,
                     anchorNode: node,
                     explicit: nextSpeaker,
-                    preceding: cleanText(blockPreceding.join('')),
+                    preceding: cleanText(blockPreceding.join(''), { stripOoc }),
                 });
             }
             return;
@@ -295,9 +513,9 @@ export function collectMessageSegments(root) {
     return segments;
 }
 
-export function extractMessageSegments(root, { author, bot, voices = [] } = {}) {
+export function extractMessageSegments(root, { author, bot, voices = [], stripOoc = false } = {}) {
     if (!bot) return [];
-    return collectMessageSegments(root).map(({ kind, text, explicit, preceding }) => ({
+    return collectMessageSegments(root, { stripOoc }).map(({ kind, text, explicit, preceding }) => ({
         kind,
         text,
         ...resolveSpeaker({ narration: kind === 'narr', explicit, preceding, author, bot, voices }),
