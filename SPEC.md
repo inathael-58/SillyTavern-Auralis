@@ -106,7 +106,7 @@ SillyTavern-Auralis/
 ### 4.2 Inline Speaker Buttons
 - Hook `CHARACTER_MESSAGE_RENDERED`, `MESSAGE_UPDATED`, and `CHAT_CHANGED`. Idempotent, message-scoped injection (never duplicate buttons or inject inside excluded HTML card elements such as `iframe, svg, table, template, noscript`).
 - **Quote Button:** Append `.aur-btn.aur-btn-quote` after each `<q>` inside `.mes_text` (when `showQuoteButtons` is enabled).
-- **Narration Button:** Insert `.aur-btn.aur-btn-narr` after each non-empty narration run in a `<p>` (when `showNarrationButtons` is enabled). Quotes and line breaks separate runs. Clicking reads that run.
+- **Narration Button:** Insert `.aur-btn.aur-btn-narr` after each non-empty narration run in a `<p>` (when `showNarrationButtons` is enabled). Quotes separate runs, and line breaks within a run are read as spaces. Clicking reads that run.
 - **Button States (Font Awesome only, no emoji):**
   - Idle: `<i class="fa-solid fa-volume-high"></i>` (`opacity: 0.55`)
   - Loading: `<i class="fa-solid fa-spinner fa-spin"></i>`

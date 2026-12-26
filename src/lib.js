@@ -206,14 +206,23 @@ export function collectMessageSegments(root) {
     let narrBuffer = [];
     let blockPreceding = [];
     let anchorNode;
-    let narrationBoundary = 0;
+    let trailingSpaceNodes = [];
+    let endsWithBreak = false;
 
     function flushNarration(beforeQuote = false) {
-        narrationBoundary++;
         const text = cleanText(narrBuffer.join(''));
-        if (text) segments.push({ kind: 'narr', text, anchorNode, beforeQuote });
+        if (text) {
+            segments.push({
+                kind: 'narr',
+                text,
+                anchorNode,
+                trailingSpaceNodes: beforeQuote || endsWithBreak ? trailingSpaceNodes : [],
+            });
+        }
         narrBuffer = [];
         anchorNode = undefined;
+        trailingSpaceNodes = [];
+        endsWithBreak = false;
     }
 
     function walk(node, inheritedSpeaker, isRoot = false) {
@@ -223,7 +232,13 @@ export function collectMessageSegments(root) {
             if (value) {
                 narrBuffer.push(value);
                 blockPreceding.push(value);
-                if (value.trim()) anchorNode = node;
+                if (value.trim()) {
+                    anchorNode = node;
+                    trailingSpaceNodes = value === value.trimEnd() ? [] : [node];
+                    endsWithBreak = false;
+                } else if (anchorNode && !endsWithBreak) {
+                    trailingSpaceNodes.push(node);
+                }
             }
             return;
         }
@@ -235,8 +250,9 @@ export function collectMessageSegments(root) {
         const nextSpeaker = speakerAttr?.trim() || inheritedSpeaker;
 
         if (tag === 'br') {
-            flushNarration();
+            narrBuffer.push(' ');
             blockPreceding.push(' ');
+            endsWithBreak = true;
             return;
         }
 
@@ -268,11 +284,10 @@ export function collectMessageSegments(root) {
             return;
         }
 
-        const boundary = narrationBoundary;
         const previousAnchor = anchorNode;
         for (const child of childList(node)) walk(child, nextSpeaker, false);
-        // Anchor after the whole inline element when it belongs to a single narration run.
-        if (!isRoot && boundary === narrationBoundary && anchorNode !== previousAnchor) anchorNode = node;
+        // Keep the button outside formatting unless that would move it past a line break.
+        if (!isRoot && !endsWithBreak && anchorNode && anchorNode !== previousAnchor) anchorNode = node;
     }
 
     walk(root, '', true);

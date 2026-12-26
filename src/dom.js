@@ -387,7 +387,7 @@ export function createChatControls({ state, getContext, play, playMessage, open 
         // Segment the original DOM before inserting buttons or splitting text nodes.
         const segments = mesText.closest(EXCLUDED) ? [] : collectMessageSegments(mesText);
         const stale = new Set(mesText.querySelectorAll('.aur-btn-quote, .aur-btn-narr'));
-        segments.forEach(({ kind, text, anchorNode, beforeQuote }, index) => {
+        segments.forEach(({ kind, text, anchorNode, trailingSpaceNodes = [] }, index) => {
             const quote = kind === 'quote';
             if (quote ? !settings.showQuoteButtons : !settings.showNarrationButtons || !anchorNode.parentElement?.closest('p')) {
                 return;
@@ -407,11 +407,17 @@ export function createChatControls({ state, getContext, play, playMessage, open 
             control.dataset.aurSegmentId = String(index);
             stale.delete(control);
 
-            if (beforeQuote && anchorNode.nodeType === 3) {
-                const trimmedLength = anchorNode.textContent.trimEnd().length;
-                if (trimmedLength < anchorNode.textContent.length) anchorNode.splitText(trimmedLength);
-            }
             if (anchorNode.nextSibling !== control) anchorNode.after(control);
+
+            // Leave spaces already outside the anchor in place.
+            let insertAfter = control;
+            for (const node of trailingSpaceNodes) {
+                if (node !== anchorNode && !anchorNode.contains?.(node)) continue;
+                const offset = node.textContent.trimEnd().length;
+                const space = offset ? node.splitText(offset) : node;
+                insertAfter.after(space);
+                insertAfter = space;
+            }
         });
         for (const control of stale) control.remove();
     }

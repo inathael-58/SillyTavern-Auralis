@@ -12,6 +12,13 @@ function insertAfter(node) {
     parent.childNodes.splice(index + 1, 0, node);
 }
 
+function removeNode() {
+    const siblings = this.parentElement?.childNodes;
+    const index = siblings?.indexOf(this) ?? -1;
+    if (index >= 0) siblings.splice(index, 1);
+    this.parentElement = null;
+}
+
 function createTextNode(text) {
     return {
         nodeType: 3,
@@ -19,9 +26,11 @@ function createTextNode(text) {
         parentElement: null,
         get nextSibling() {
             const siblings = this.parentElement?.childNodes;
-            return siblings?.[siblings.indexOf(this) + 1] ?? null;
+            const index = siblings?.indexOf(this) ?? -1;
+            return index >= 0 ? (siblings[index + 1] ?? null) : null;
         },
         after: insertAfter,
+        remove: removeNode,
         splitText(offset) {
             const tail = createTextNode(this.textContent.slice(offset));
             this.textContent = this.textContent.slice(0, offset);
@@ -125,13 +134,7 @@ function createElement(tag) {
             }
         },
         after: insertAfter,
-        remove() {
-            const parent = this.parentElement;
-            if (!parent) return;
-            const idx = parent.children.indexOf(this);
-            if (idx >= 0) parent.children.splice(idx, 1);
-            this.parentElement = null;
-        },
+        remove: removeNode,
         replaceWith(text) {
             const parent = this.parentElement;
             if (!parent) return;
@@ -325,34 +328,80 @@ const segmentCases = [
     {
         name: 'places the narration button between two quote buttons',
         content: [['q', 'Q1'], ' N1 ', ['q', 'Q2']],
-        layout: ['Q1', 'quote:0', ' N1', 'narr:1', ' ', 'Q2', 'quote:2'],
+        layout: [['q', 'Q1'], 'quote:0', ' N1', 'narr:1', ' ', ['q', 'Q2'], 'quote:2'],
         order: ['Q1', 'N1', 'Q2'],
     },
     {
         name: 'gives narration on both sides of a quote separate buttons',
         content: ['N1 ', ['q', 'Q1'], ' N2'],
-        layout: ['N1', 'narr:0', ' ', 'Q1', 'quote:1', ' N2', 'narr:2'],
+        layout: ['N1', 'narr:0', ' ', ['q', 'Q1'], 'quote:1', ' N2', 'narr:2'],
         order: ['N1', 'Q1', 'N2'],
     },
     {
         name: 'skips a whitespace-only gap between quotes',
         content: [['q', 'Q1'], ' ', ['q', 'Q2']],
-        layout: ['Q1', 'quote:0', ' ', 'Q2', 'quote:1'],
+        layout: [['q', 'Q1'], 'quote:0', ' ', ['q', 'Q2'], 'quote:1'],
         order: ['Q1', 'Q2'],
     },
     {
         name: 'anchors narration after its final inline emphasis element',
         content: ['Some ', ['em', 'narration'], ' ', ['q', 'Q1']],
-        layout: ['Some ', 'narration', 'narr:0', ' ', 'Q1', 'quote:1'],
+        layout: ['Some ', ['em', 'narration'], 'narr:0', ' ', ['q', 'Q1'], 'quote:1'],
         order: ['Some narration', 'Q1'],
     },
     {
-        name: 'separates narration runs at line breaks',
+        name: 'keeps narration across a line break in one clip',
         content: ['N1', ['br'], 'N2'],
-        layout: ['N1', 'narr:0', '', 'N2', 'narr:1'],
-        order: ['N1', 'N2'],
+        layout: ['N1', ['br'], 'N2', 'narr:0'],
+        order: ['N1 N2'],
+    },
+    {
+        name: 'places the narration button before a line break leading to dialogue',
+        content: ['N1 ', ['br'], ['q', 'Q1'], ['br'], 'N2'],
+        layout: ['N1', 'narr:0', ' ', ['br'], ['q', 'Q1'], 'quote:1', ['br'], 'N2', 'narr:2'],
+        order: ['N1', 'Q1', 'N2'],
+    },
+    {
+        name: 'keeps spaces from inline formatting between the narration button and quote',
+        content: [['em', ['strong', 'N1 '], ' '], ['q', 'Q1']],
+        layout: [['em', ['strong', 'N1']], 'narr:0', ' ', ' ', ['q', 'Q1'], 'quote:1'],
+        order: ['N1', 'Q1'],
+    },
+    {
+        name: 'puts narration buttons outside formatting when the narration ends there',
+        content: [['em', 'N1 ', ['q', 'Q1'], ' N2', ['br'], 'N3']],
+        layout: [['em', 'N1', 'narr:0', ' ', ['q', 'Q1'], 'quote:1', ' N2', ['br'], 'N3'], 'narr:2'],
+        order: ['N1', 'Q1', 'N2 N3'],
+    },
+    {
+        name: 'does not move a narration button past a line break inside formatting',
+        content: [['em', 'N1 ', ['br']], ['q', 'Q1']],
+        layout: [['em', 'N1', 'narr:0', ' ', ['br']], ['q', 'Q1'], 'quote:1'],
+        order: ['N1', 'Q1'],
     },
 ];
+
+function appendSegmentContent(parent, content) {
+    for (const item of content) {
+        if (typeof item === 'string') {
+            parent.append(item);
+        } else {
+            const [tag, ...children] = item;
+            const element = createElement(tag);
+            appendSegmentContent(element, children);
+            parent.append(element);
+        }
+    }
+}
+
+function segmentLayout(parent) {
+    return parent.childNodes.map(node => {
+        if (node.nodeType === 3) return node.textContent;
+        if (node.tagName !== 'BUTTON') return [node.tagName.toLowerCase(), ...segmentLayout(node)];
+        const kind = node.className.includes('aur-btn-quote') ? 'quote' : 'narr';
+        return kind + ':' + node.dataset.aurSegmentId;
+    });
+}
 
 for (const { name, content, layout, order } of segmentCases) {
     test(name, async t => {
@@ -364,16 +413,7 @@ for (const { name, content, layout, order } of segmentCases) {
         const mesText = createElement('div');
         mesText.className = 'mes_text';
         const paragraph = createElement('p');
-        for (const item of content) {
-            if (typeof item === 'string') {
-                paragraph.append(item);
-            } else {
-                const [tag, text] = item;
-                const element = createElement(tag);
-                if (text) element.append(text);
-                paragraph.append(element);
-            }
-        }
+        appendSegmentContent(paragraph, content);
         mesText.append(paragraph);
         message.append(extraButtons, mesText);
         body.append(message);
@@ -388,17 +428,13 @@ for (const { name, content, layout, order } of segmentCases) {
             playMessage: ({ segments }) => queued.push(...segments.map(segment => segment.text)),
             open() {},
         });
-        const paragraphLayout = () => paragraph.childNodes.map(node => {
-            if (node.tagName !== 'BUTTON') return node.textContent;
-            const kind = node.className.includes('aur-btn-quote') ? 'quote' : 'narr';
-            return kind + ':' + node.dataset.aurSegmentId;
-        });
-
+        const originalText = paragraph.textContent;
         controls.refresh();
-        assert.deepEqual(paragraphLayout(), layout);
+        assert.deepEqual(segmentLayout(paragraph), layout);
+        assert.equal(paragraph.textContent, originalText);
         const buttons = paragraph.querySelectorAll('.aur-btn');
         controls.refresh();
-        assert.deepEqual(paragraphLayout(), layout);
+        assert.deepEqual(segmentLayout(paragraph), layout);
         assert.deepEqual(paragraph.querySelectorAll('.aur-btn'), buttons);
 
         for (const control of buttons) await control.click();
@@ -411,7 +447,7 @@ for (const { name, content, layout, order } of segmentCases) {
         assert.equal(paragraph.querySelectorAll('.aur-btn-narr').length, 0);
         settings.showNarrationButtons = true;
         controls.refresh();
-        assert.deepEqual(paragraphLayout(), layout);
+        assert.deepEqual(segmentLayout(paragraph), layout);
     });
 }
 
