@@ -94,6 +94,30 @@ function findOocRanges(source) {
         }
     }
 
+    const hasDoubleParen = hasParen && source.includes('((') && source.includes('))');
+    const doubleMatch = hasDoubleParen ? new Int32Array(n).fill(-1) : null;
+    if (doubleMatch) {
+        const dpStack = [];
+        for (let j = 0; j < n; j++) {
+            const ch = source[j];
+            if (ch === '(') {
+                if (source[j + 1] === '(') {
+                    dpStack.push(j);
+                    j += 1;
+                } else {
+                    dpStack.push(-1);
+                }
+            } else if (ch === ')' && dpStack.length) {
+                if (dpStack[dpStack.length - 1] === -1) {
+                    dpStack.pop();
+                } else if (source[j + 1] === ')') {
+                    doubleMatch[dpStack.pop()] = j + 2;
+                    j += 1;
+                }
+            }
+        }
+    }
+
     const ranges = [];
     let i = 0;
     while (i < n) {
@@ -101,14 +125,16 @@ function findOocRanges(source) {
         let end = -1;
 
         if (ch === '(' && parenMatch) {
-            const closeEnd = parenMatch[i];
-            if (closeEnd !== -1) {
-                if (source[i + 1] === '(' && closeEnd === parenMatch[i + 1] + 1) {
-                    end = closeEnd;
-                } else {
-                    OOC_PAREN_RE.lastIndex = i;
-                    if (OOC_PAREN_RE.test(source)) end = closeEnd;
+            if (source[i + 1] === '(') {
+                if (doubleMatch && doubleMatch[i] !== -1) {
+                    end = doubleMatch[i];
+                } else if (parenMatch[i] !== -1 && parenMatch[i] === parenMatch[i + 1] + 1) {
+                    end = parenMatch[i];
                 }
+            }
+            if (end === -1 && parenMatch[i] !== -1) {
+                OOC_PAREN_RE.lastIndex = i;
+                if (OOC_PAREN_RE.test(source)) end = parenMatch[i];
             }
         } else if (ch === '[' && bracketMatch) {
             const closeEnd = bracketMatch[i];
@@ -349,7 +375,7 @@ function maskNonProseForOocScan(flat) {
         .replace(/<(hud|code|pre|script|style|think|hidden|details)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, blank);
 }
 
-function sliceOutsideRanges(raw, nodeStart, localStart, localEnd, ranges) {
+function sliceOutsideRanges(raw, nodeStart, localStart, localEnd, ranges, cursor = { index: 0 }) {
     const start = Math.max(0, Math.min(raw.length, localStart));
     const end = Math.max(start, Math.min(raw.length, localEnd));
     if (start === end) return '';
@@ -357,15 +383,23 @@ function sliceOutsideRanges(raw, nodeStart, localStart, localEnd, ranges) {
 
     const absStart = nodeStart + start;
     const absEnd = nodeStart + end;
+    let i = cursor.index;
+    while (i < ranges.length && ranges[i][1] <= absStart) i += 1;
+    cursor.index = i;
+
     let pos = absStart;
     let kept = '';
-    for (let i = 0; i < ranges.length; i++) {
+    while (i < ranges.length) {
         const [rStart, rEnd] = ranges[i];
-        if (rEnd <= pos) continue;
         if (rStart >= absEnd) break;
         if (rStart > pos) kept += raw.slice(pos - nodeStart, rStart - nodeStart);
         if (rEnd > pos) pos = rEnd;
-        if (pos >= absEnd) break;
+        if (rEnd <= absEnd) {
+            i += 1;
+            cursor.index = i;
+        } else {
+            break;
+        }
     }
     if (pos < absEnd) kept += raw.slice(pos - nodeStart, absEnd - nodeStart);
     return kept;
@@ -422,21 +456,9 @@ function buildOocMask(root) {
 
     const { entries, ranges } = analysis;
     const mask = new Map();
-    let rIdx = 0;
+    const cursor = { index: 0 };
     for (const entry of entries) {
-        while (rIdx < ranges.length && ranges[rIdx][1] <= entry.start) rIdx += 1;
-        let pos = entry.start;
-        let kept = '';
-        let scan = rIdx;
-        while (scan < ranges.length && ranges[scan][0] < entry.end) {
-            const [rStart, rEnd] = ranges[scan];
-            if (rStart > pos) kept += entry.raw.slice(pos - entry.start, rStart - entry.start);
-            if (rEnd > pos) pos = rEnd;
-            if (pos >= entry.end) break;
-            scan += 1;
-        }
-        if (pos < entry.end) kept += entry.raw.slice(pos - entry.start);
-        mask.set(entry.node, kept);
+        mask.set(entry.node, sliceOutsideRanges(entry.raw, entry.start, 0, entry.raw.length, ranges, cursor));
     }
     return mask;
 }
@@ -449,6 +471,7 @@ export function extractRangeText(root, range, { stripOoc = false } = {}) {
     if (startContainer === endContainer && startOffset >= endOffset) return '';
 
     const analysis = stripOoc ? analyzeOocDom(root) : null;
+    const rangeCursor = { index: 0 };
     const parts = [];
     let inRange = false;
     let done = false;
@@ -471,7 +494,7 @@ export function extractRangeText(root, range, { stripOoc = false } = {}) {
             if (!nextExcluded && localEnd > localStart) {
                 const entry = analysis?.nodeMap.get(node);
                 parts.push(entry
-                    ? sliceOutsideRanges(entry.raw, entry.start, localStart, localEnd, analysis.ranges)
+                    ? sliceOutsideRanges(entry.raw, entry.start, localStart, localEnd, analysis.ranges, rangeCursor)
                     : raw.slice(localStart, localEnd));
             }
             if (isEnd) {

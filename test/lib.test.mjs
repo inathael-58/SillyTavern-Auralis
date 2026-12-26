@@ -392,6 +392,42 @@ test('single-pass OOC matcher preserves ordinary nested parens and stays linear 
     }
 });
 
+test('double-paren OOC preserves inner single closing parens and extractRangeText scales linearly across 8,000 ranges', () => {
+    assert.equal(stripOocText('ก่อน ((OOC: 1) พัก 2) เล่นต่อ)) หลัง'), 'ก่อน หลัง');
+    const listRoot = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['ก่อน ((OOC: 1) พัก 2) เล่นต่อ)) หลัง']),
+    ]);
+    assert.deepEqual(
+        extractMessageSegments(listRoot, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'ก่อน หลัง']],
+    );
+    assert.equal(stripOocText('((1) ข้อหนึ่ง (ย่อย) 2) ข้อสอง))'), '');
+    assert.equal(stripOocText('((ขอพักนะ :) เดี๋ยวมาต่อ))'), '');
+    assert.equal(
+        stripOocText('((ยังไม่จบ 1) สวัสดี\n\nข้อความปกติ\n\n((พัก))'),
+        '((ยังไม่จบ 1) สวัสดี\n\nข้อความปกติ',
+    );
+    assert.equal(stripOocText('((x + 1) * (y + 2))'), '((x + 1) * (y + 2))');
+    assert.equal(stripOocText('(((OOC: พัก)) ต่อ)'), '( ต่อ)');
+
+    const paragraphs = [];
+    for (let i = 0; i < 8000; i++) {
+        paragraphs.push(el('p', {}, ['((OOC: x)) ค']));
+    }
+    const bigRoot = el('div', { class: 'mes_text' }, paragraphs);
+    const fullRange = {
+        startContainer: bigRoot,
+        startOffset: 0,
+        endContainer: bigRoot,
+        endOffset: bigRoot.childNodes.length,
+    };
+    const t0 = performance.now();
+    const extracted = extractRangeText(bigRoot, fullRange, { stripOoc: true });
+    const elapsed = performance.now() - t0;
+    assert.equal(extracted, Array(8000).fill('ค').join(' '));
+    assert.ok(elapsed < 150, `Expected linear-time extractRangeText (<150ms) across 8,000 ranges, got ${elapsed.toFixed(1)}ms`);
+});
+
 test('cleanText keeps OOC by default and strips OOC including wrapped HTML/markdown when enabled', () => {
     const sample = 'สวัสดี <em>((OOC: จบ))</em> (*OOC:* ซ่อน) (เขาถอนหายใจเบาๆ)';
     assert.equal(cleanText(sample), 'สวัสดี ((OOC: จบ)) (OOC: ซ่อน) (เขาถอนหายใจเบาๆ)');
