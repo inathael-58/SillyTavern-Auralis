@@ -7,7 +7,7 @@ import { mountSettings } from './src/settings-ui.js';
 import { createSheet } from './src/sheet.js';
 import { createState } from './src/state.js';
 
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 const BASE_URL = new URL('.', import.meta.url);
 const FILES = [
     'manifest.json',
