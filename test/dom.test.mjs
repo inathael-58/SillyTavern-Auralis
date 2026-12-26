@@ -845,3 +845,62 @@ test('pure-OOC message sets emptyAfterOoc and selection popup strips or flags OO
     assert.equal(played.at(-1).text, 'ข้อความ จริง');
     assert.equal(played.at(-1).emptyAfterOoc, undefined);
 });
+
+test('cross-tag and multi-paragraph OOC blocks omit all inline buttons and queue segments when stripOocBlocks is true', async t => {
+    const { body } = createDomHarness(t);
+    const mes = createElement('div');
+    mes.className = 'mes';
+    mes.setAttribute('mesid', '3');
+    const extraButtons = createElement('div');
+    extraButtons.className = 'extraMesButtons';
+    const mesText = createElement('div');
+    mesText.className = 'mes_text';
+
+    const crossTagP = createElement('p');
+    const hiddenQuote = createElement('q');
+    hiddenQuote.append('ข้ามบทนี้');
+    crossTagP.append('((OOC: ', hiddenQuote, '))');
+
+    const multiP1 = createElement('p');
+    multiP1.append('((OOC: หนึ่ง');
+    const multiP2 = createElement('p');
+    multiP2.append('สอง))');
+
+    mesText.append(crossTagP, multiP1, multiP2);
+    mes.append(extraButtons, mesText);
+    body.append(mes);
+
+    const queued = [];
+    const settings = {
+        showQuoteButtons: true,
+        showNarrationButtons: true,
+        showSelectionPopup: false,
+        stripOocBlocks: true,
+        voices: [],
+    };
+    const controls = createChatControls({
+        state: { settings: () => settings, bot: () => ({ enabled: true, voiceMap: {} }) },
+        getContext: () => ({}),
+        play() {},
+        playMessage: message => queued.push(message),
+        open() {},
+    });
+
+    controls.refresh();
+    assert.equal(mesText.querySelectorAll('.aur-btn-quote').length, 0);
+    assert.equal(mesText.querySelectorAll('.aur-btn-narr').length, 0);
+    await mes.querySelector('.aur-btn-mes').click();
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].segments.length, 0);
+    assert.equal(queued[0].emptyAfterOoc, true);
+
+    settings.stripOocBlocks = false;
+    controls.refresh();
+    assert.equal(mesText.querySelectorAll('.aur-btn-quote').length, 1);
+    assert.ok(mesText.querySelectorAll('.aur-btn-narr').length >= 3);
+
+    settings.stripOocBlocks = true;
+    controls.refresh();
+    assert.equal(mesText.querySelectorAll('.aur-btn-quote').length, 0);
+    assert.equal(mesText.querySelectorAll('.aur-btn-narr').length, 0);
+});

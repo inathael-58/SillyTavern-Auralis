@@ -5,6 +5,7 @@ import {
     extractMessageSegments,
     extractQuotePreceding,
     extractQuoteSpeaker,
+    extractQuoteText,
     resolveModel,
     resolveSpeaker,
     stitchWavBuffers,
@@ -379,15 +380,23 @@ export function createChatControls({ state, getContext, play, playMessage, open 
     }
 
     function quoteClip(quote) {
+        const bot = state.bot();
+        if (!bot?.enabled) return null;
         const message = quote.closest('.mes');
         const mesText = quote.closest('.mes_text');
         const id = message?.getAttribute('mesid');
         const stripOoc = !!state.settings().stripOocBlocks;
-        return clip(readable(quote, { stripOoc: false }), {
+        const raw = extractQuoteText(quote, mesText, { stripOoc: false });
+        if (!raw) return null;
+        const text = stripOoc ? extractQuoteText(quote, mesText, { stripOoc: true }) : raw;
+        const resolved = resolveSpeaker({
             explicit: extractQuoteSpeaker(quote, mesText),
             preceding: extractQuotePreceding(quote, mesText, { stripOoc }),
             author: id != null ? getContext().chat?.[id]?.name ?? message.getAttribute('ch_name') : undefined,
+            bot,
+            voices: state.settings().voices,
         });
+        return text ? { text, ...resolved } : { text: '', emptyAfterOoc: true, ...resolved };
     }
 
     function injectInlineButtons(mesText, settings) {

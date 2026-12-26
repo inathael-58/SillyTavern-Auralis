@@ -267,17 +267,22 @@ test('sheet routes long-clip play to miniPlayer and stitches long export with iO
     assert.ok(longText.length > 450);
 
     const miniEvents = [];
+    const forwardedErrors = [];
+    let queueFetchCount = 0;
+    let resolveBlobs;
+    let sheet;
     const miniPlayer = {
         hide: () => miniEvents.push('hide'),
-        show: session => miniEvents.push(`show:${session.segments.length}`),
+        show: session => miniEvents.push(`show:${session.segments.length}:open=${sheet.isOpen()}`),
         setProgress: info => miniEvents.push(`progress:${info.index}`),
         onQueueEnd: info => miniEvents.push(`end:${info.reason}`),
     };
-    let queueFetchCount = 0;
-    let resolveBlobs;
     const audio = {
-        play(_clip, options) {
-            options.onStart?.({ segments: [{ text: 'a' }, { text: 'b' }], speaker: 'Narrator' });
+        play(clip, options) {
+            if (clip.text === longText) {
+                options.onStart?.({ segments: [{ text: 'a' }, { text: 'b' }], speaker: 'Narrator' });
+                options.onError?.(new Error('คิวล้มเหลว'));
+            }
         },
         setPlaybackRate() {},
         cachedBlob: () => undefined,
@@ -287,17 +292,28 @@ test('sheet routes long-clip play to miniPlayer and stitches long export with iO
             return new Promise(resolve => { resolveBlobs = () => resolve({ blobs: segments.map((_, i) => makeWavBlob([i, 1, 2, 3], 1000)) }); });
         },
     };
-    const sheet = createSheet({
+    sheet = createSheet({
         state: { settings: () => settings, save() {} },
         audio,
         miniPlayer,
-        onError: error => { throw error; },
+        onError: (where, error) => forwardedErrors.push([where, error.message]),
     });
-    sheet.open({ speaker: 'Narrator', text: longText, voice });
 
+    // Short clip (no onStart) keeps the sheet open for voice/style comparison.
+    sheet.open({ speaker: 'Narrator', text: 'สวัสดี', voice });
     await sheet.frame.querySelector('.aur-voice-option').click();
-    assert.deepEqual(miniEvents, ['hide', 'show:2']);
+    assert.equal(sheet.isOpen(), true);
+    assert.deepEqual(miniEvents, ['hide']);
 
+    // Long clip auto-closes the sheet before showing miniPlayer and forwards post-close errors.
+    miniEvents.length = 0;
+    sheet.open({ speaker: 'Narrator', text: longText, voice });
+    await sheet.frame.querySelector('.aur-voice-option').click();
+    assert.equal(sheet.isOpen(), false);
+    assert.deepEqual(miniEvents, ['hide', 'show:2:open=false']);
+    assert.deepEqual(forwardedErrors, [['เล่นเสียงไม่ได้', 'คิวล้มเหลว']]);
+
+    sheet.open({ speaker: 'Narrator', text: longText, voice });
     const download = sheet.frame.querySelector('.aur-primary');
     const status = sheet.frame.querySelector('.aur-status');
 

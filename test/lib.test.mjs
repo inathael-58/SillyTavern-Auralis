@@ -12,6 +12,7 @@ import {
     extractMessageSegments,
     extractQuotePreceding,
     extractQuoteSpeaker,
+    extractQuoteText,
     isGemini25Model,
     isVoiceDesignId,
     normalizePlaybackRate,
@@ -314,6 +315,8 @@ test('stripOocText removes explicit OOC markers while preserving normal parens, 
     // Normal narrative parentheses, brackets, and similar words must remain intact.
     assert.equal(stripOocText('(เขาถอนหายใจเบาๆ)'), '(เขาถอนหายใจเบาๆ)');
     assert.equal(stripOocText('[ห้องสมุดชั้นสอง]'), '[ห้องสมุดชั้นสอง]');
+    assert.equal(stripOocText('(OOC ย่อมาจาก Out of Character)'), '(OOC ย่อมาจาก Out of Character)');
+    assert.equal(stripOocText('[OOC stands for Out of Character]'), '[OOC stands for Out of Character]');
     assert.equal(stripOocText('(oocyte) และ [room]'), '(oocyte) และ [room]');
     assert.equal(stripOocText('ข้อความปกติ (ยังมีอยู่) [ครบถ้วน]'), 'ข้อความปกติ (ยังมีอยู่) [ครบถ้วน]');
     assert.equal(stripOocText('((ไม่ปิดวงเล็บ'), '((ไม่ปิดวงเล็บ');
@@ -415,6 +418,54 @@ test('extractMessageSegments and collectMessageSegments omit pure-OOC blocks whe
     assert.equal(kept.length, 5);
     assert.equal(kept[0].text, '((OOC: จบตอนที่ 1))');
     assert.equal(kept[1].text, '[OOC: ทดสอบ]');
+});
+
+test('masks OOC spanning quote tags and multiple paragraphs before segmentation', () => {
+    const crossTag = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['((OOC: ', el('q', {}, ['ข้ามบทนี้']), '))']),
+    ]);
+    assert.deepEqual(collectMessageSegments(crossTag, { stripOoc: true }), []);
+    assert.deepEqual(extractMessageSegments(crossTag, { author: 'อาร์ต', bot, voices, stripOoc: true }), []);
+    assert.equal(collectMessageSegments(crossTag, { stripOoc: false }).length, 3);
+
+    const multiPara = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['ก่อน']),
+        el('p', {}, ['((OOC: ย่อหน้าหนึ่ง']),
+        el('p', {}, [el('q', {}, ['บทพูดใน OOC'])]),
+        el('p', {}, ['ย่อหน้าสอง))']),
+        el('p', {}, ['หลัง']),
+    ]);
+    assert.deepEqual(
+        extractMessageSegments(multiPara, { author: 'อาร์ต', bot, voices, stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'ก่อน'], ['narr', 'หลัง']],
+    );
+
+    const mixedInline = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['สวัสดี ((OOC: ', el('q', {}, ['ข้ามบทนี้']), ')) แล้วเจอกัน']),
+    ]);
+    assert.deepEqual(
+        collectMessageSegments(mixedInline, { stripOoc: true }).map(s => [s.kind, s.text]),
+        [['narr', 'สวัสดี แล้วเจอกัน']],
+    );
+
+    const speakerQuote = el('q', {}, ['ไปกันเถอะ']);
+    const crossBeforeSpeaker = el('div', { class: 'mes_text' }, [
+        el('p', {}, ['((OOC: เกริ่น']),
+        el('p', {}, ['จบ)) มีนา: ', speakerQuote]),
+    ]);
+    assert.equal(extractQuotePreceding(speakerQuote, crossBeforeSpeaker, { stripOoc: true }), 'มีนา:');
+    const speakerSegs = extractMessageSegments(crossBeforeSpeaker, { author: 'อาร์ต', bot, voices, stripOoc: true });
+    assert.deepEqual(speakerSegs, [
+        { kind: 'narr', text: 'มีนา:', speaker: 'Narrator', voice: voices[4] },
+        { kind: 'quote', text: 'ไปกันเถอะ', speaker: 'มีนา', voice: voices[1] },
+    ]);
+
+    const partialQuote = el('q', {}, ['เริ่มต้น ', el('em', {}, ['((OOC:']), ' กลาง']);
+    const partialRoot = el('div', { class: 'mes_text' }, [
+        el('p', {}, [partialQuote, ' จบ)) ท้าย']),
+    ]);
+    assert.equal(extractQuoteText(partialQuote, partialRoot, { stripOoc: true }), 'เริ่มต้น');
+    assert.equal(extractQuoteText(partialQuote, partialRoot, { stripOoc: false }), 'เริ่มต้น ((OOC: กลาง');
 });
 
 test('expandSegments chunks long segments while preserving metadata and skipping pure-OOC entries', () => {

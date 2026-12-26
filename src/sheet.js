@@ -180,10 +180,17 @@ export function createSheet({ state, audio, miniPlayer, onError, onSettingsChang
             audio.play({ ...clip, text, voice: activeVoice() }, {
                 target: control,
                 setStatus: value => setButtonStatus(control, value),
-                onStart: session => miniPlayer?.show(session),
+                onStart: session => {
+                    if (!miniPlayer) return;
+                    close();
+                    miniPlayer.show(session);
+                },
                 onProgress: progress => miniPlayer?.setProgress(progress),
                 onEnd: info => miniPlayer?.onQueueEnd(info),
-                onError: err => { status.textContent = err.message; },
+                onError: err => {
+                    if (overlay.hidden) onError?.('เล่นเสียงไม่ได้', err);
+                    else status.textContent = err.message;
+                },
             });
         }
 

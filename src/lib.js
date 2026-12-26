@@ -15,8 +15,8 @@ export const DEFAULT_MAX_CHUNK_CHARS = 450;
 export const NO_TEXT_ERROR = 'ไม่มีข้อความให้อ่าน';
 export const NO_TEXT_AFTER_OOC_ERROR = 'ไม่มีข้อความให้อ่านหลังข้าม OOC';
 
-const OOC_PAREN_RE = /\(\s*ooc(?=\s*\)|(?:\s*[:：\-–—]|\s+))/iy;
-const OOC_BRACKET_RE = /\[\s*ooc(?=\s*\]|(?:\s*[:：\-–—]|\s+))/iy;
+const OOC_PAREN_RE = /\(\s*ooc(?=\s*(?:\)|[:：\-–—]))/iy;
+const OOC_BRACKET_RE = /\[\s*ooc(?=\s*(?:\]|[:：\-–—]))/iy;
 
 const EXCLUDED_TAGS = new Set([
     'script',
@@ -105,12 +105,8 @@ function joinAfterRemoval(left, right) {
     return left + right;
 }
 
-export function stripOocText(text) {
-    const source = String(text ?? '');
-    if (!source) return '';
-
-    const pieces = [];
-    let cursor = 0;
+function findOocRanges(source) {
+    const ranges = [];
     let i = 0;
     let noDoubleClose = false;
     let noSingleParenClose = false;
@@ -143,16 +139,30 @@ export function stripOocText(text) {
         }
 
         if (end !== -1) {
-            pieces.push(source.slice(cursor, i));
-            cursor = end;
+            ranges.push([i, end]);
             i = end;
         } else {
             i += 1;
         }
     }
 
+    return ranges;
+}
+
+export function stripOocText(text) {
+    const source = String(text ?? '');
+    if (!source) return '';
+
+    const ranges = findOocRanges(source);
+    if (!ranges.length) return source;
+
+    const pieces = [];
+    let cursor = 0;
+    for (const [start, end] of ranges) {
+        pieces.push(source.slice(cursor, start));
+        cursor = end;
+    }
     pieces.push(source.slice(cursor));
-    if (pieces.length === 1) return source;
 
     if (!/\S/.test(pieces[0])) pieces[0] = '';
     if (!/\S/.test(pieces[pieces.length - 1])) pieces[pieces.length - 1] = '';
@@ -351,10 +361,71 @@ function childList(node) {
     return [];
 }
 
-function collectPlainText(node, parts) {
+function buildOocMask(root) {
+    const flatParts = [];
+    const entries = [];
+    let offset = 0;
+
+    function flatten(node, isRoot = false) {
+        if (!node) return;
+        if (node.nodeType === 3) {
+            const raw = node.textContent ?? node.nodeValue ?? '';
+            const text = raw.replace(/[*_\x60]/g, '');
+            if (text) {
+                entries.push({ node, text, start: offset, end: offset + text.length });
+                flatParts.push(text);
+                offset += text.length;
+            }
+            return;
+        }
+        if (node.nodeType !== 1) return;
+        if (!isRoot && isExcludedElement(node)) return;
+        const tag = String(node.tagName ?? '').toLowerCase();
+        if (tag === 'br') {
+            flatParts.push(' ');
+            offset += 1;
+            return;
+        }
+        const isBlock = !isRoot && BLOCK_TAGS.has(tag);
+        if (isBlock) {
+            flatParts.push('\n');
+            offset += 1;
+        }
+        for (const child of childList(node)) flatten(child, false);
+        if (isBlock) {
+            flatParts.push('\n');
+            offset += 1;
+        }
+    }
+
+    flatten(root, true);
+    const ranges = findOocRanges(flatParts.join(''));
+    if (!ranges.length) return null;
+
+    const mask = new Map();
+    let rIdx = 0;
+    for (const entry of entries) {
+        while (rIdx < ranges.length && ranges[rIdx][1] <= entry.start) rIdx += 1;
+        let pos = entry.start;
+        let kept = '';
+        let scan = rIdx;
+        while (scan < ranges.length && ranges[scan][0] < entry.end) {
+            const [rStart, rEnd] = ranges[scan];
+            if (rStart > pos) kept += entry.text.slice(pos - entry.start, rStart - entry.start);
+            if (rEnd > pos) pos = rEnd;
+            if (pos >= entry.end) break;
+            scan += 1;
+        }
+        if (pos < entry.end) kept += entry.text.slice(pos - entry.start);
+        mask.set(entry.node, kept);
+    }
+    return mask;
+}
+
+function collectPlainText(node, parts, mask = null) {
     if (!node) return;
     if (node.nodeType === 3) {
-        parts.push(node.textContent ?? node.nodeValue ?? '');
+        parts.push(mask ? (mask.get(node) ?? '') : (node.textContent ?? node.nodeValue ?? ''));
         return;
     }
     if (node.nodeType !== 1 || isExcludedElement(node)) return;
@@ -363,7 +434,15 @@ function collectPlainText(node, parts) {
         parts.push(' ');
         return;
     }
-    for (const child of childList(node)) collectPlainText(child, parts);
+    for (const child of childList(node)) collectPlainText(child, parts, mask);
+}
+
+export function extractQuoteText(quote, root = null, { stripOoc = false } = {}) {
+    if (!quote) return '';
+    const mask = stripOoc ? buildOocMask(root ?? quote) : null;
+    const parts = [];
+    for (const child of childList(quote)) collectPlainText(child, parts, mask);
+    return cleanText(parts.join(''));
 }
 
 export function extractQuoteSpeaker(quote, root = null) {
@@ -387,6 +466,7 @@ export function extractQuotePreceding(quote, root = null, { stripOoc = false } =
     }
     if (!container) return '';
 
+    const mask = stripOoc ? buildOocMask(root ?? container) : null;
     const parts = [];
     let found = false;
 
@@ -397,7 +477,7 @@ export function extractQuotePreceding(quote, root = null, { stripOoc = false } =
             return;
         }
         if (node.nodeType === 3) {
-            parts.push(node.textContent ?? node.nodeValue ?? '');
+            parts.push(mask ? (mask.get(node) ?? '') : (node.textContent ?? node.nodeValue ?? ''));
             return;
         }
         if (node.nodeType !== 1) return;
@@ -416,10 +496,11 @@ export function extractQuotePreceding(quote, root = null, { stripOoc = false } =
     }
 
     walk(container, true);
-    return found ? cleanText(parts.join(''), { stripOoc }) : '';
+    return found ? cleanText(parts.join('')) : '';
 }
 
 export function collectMessageSegments(root, { stripOoc = false } = {}) {
+    const mask = stripOoc ? buildOocMask(root) : null;
     const segments = [];
     let narrBuffer = [];
     let blockPreceding = [];
@@ -428,7 +509,7 @@ export function collectMessageSegments(root, { stripOoc = false } = {}) {
     let endsWithBreak = false;
 
     function flushNarration(beforeQuote = false) {
-        const text = cleanText(narrBuffer.join(''), { stripOoc });
+        const text = cleanText(narrBuffer.join(''));
         if (text) {
             segments.push({
                 kind: 'narr',
@@ -446,13 +527,14 @@ export function collectMessageSegments(root, { stripOoc = false } = {}) {
     function walk(node, inheritedSpeaker, isRoot = false) {
         if (!node) return;
         if (node.nodeType === 3) {
-            const value = node.textContent ?? node.nodeValue ?? '';
+            const raw = node.textContent ?? node.nodeValue ?? '';
+            const value = mask ? (mask.get(node) ?? '') : raw;
             if (value) {
                 narrBuffer.push(value);
                 blockPreceding.push(value);
                 if (value.trim()) {
                     anchorNode = node;
-                    trailingSpaceNodes = value === value.trimEnd() ? [] : [node];
+                    trailingSpaceNodes = raw === raw.trimEnd() ? [] : [node];
                     endsWithBreak = false;
                 } else if (anchorNode && !endsWithBreak) {
                     trailingSpaceNodes.push(node);
@@ -475,17 +557,17 @@ export function collectMessageSegments(root, { stripOoc = false } = {}) {
         }
 
         if (tag === 'q') {
-            flushNarration(true);
             const parts = [];
-            for (const child of childList(node)) collectPlainText(child, parts);
-            const text = cleanText(parts.join(''), { stripOoc });
+            for (const child of childList(node)) collectPlainText(child, parts, mask);
+            const text = cleanText(parts.join(''));
             if (text) {
+                flushNarration(true);
                 segments.push({
                     kind: 'quote',
                     text,
                     anchorNode: node,
                     explicit: nextSpeaker,
-                    preceding: cleanText(blockPreceding.join(''), { stripOoc }),
+                    preceding: cleanText(blockPreceding.join('')),
                 });
             }
             return;
