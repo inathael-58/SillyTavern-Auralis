@@ -362,6 +362,36 @@ test('unclosed OOC openers keep earlier text intact and still evaluate later clo
     }
 });
 
+test('single-pass OOC matcher preserves ordinary nested parens and stays linear on ~60k unclosed openers', () => {
+    assert.equal(stripOocText('((x + 1) * (y + 2))'), '((x + 1) * (y + 2))');
+    assert.equal(stripOocText('(((OOC: พัก)) ต่อ)'), '( ต่อ)');
+    assert.equal(cleanText('(((OOC: พัก)) ต่อ)', { stripOoc: true }), '( ต่อ)');
+
+    const stressCases = [
+        ['[OOC: เปิดค้าง ', '[OOC: ปิดท้าย]'],
+        ['(OOC: เปิดค้าง ', '(OOC: ปิดท้าย)'],
+        ['((เปิดค้าง ', '((ปิดท้าย))'],
+    ];
+
+    for (const [opener, trailer] of stressCases) {
+        const prefix = opener.repeat(4000);
+        const full = prefix + trailer;
+        assert.ok(full.length >= 40_000);
+        assert.equal(stripOocText(full), prefix.trimEnd());
+
+        const root = el('div', { class: 'mes_text' }, [
+            el('p', {}, [prefix]),
+            el('p', {}, [trailer]),
+        ]);
+        const start = performance.now();
+        const segments = collectMessageSegments(root, { stripOoc: true });
+        const elapsed = performance.now() - start;
+        assert.equal(segments.length, 1);
+        assert.equal(segments[0].text, prefix.trimEnd());
+        assert.ok(elapsed < 150, `Expected linear-time scan (<150ms) for ${opener}, got ${elapsed.toFixed(1)}ms`);
+    }
+});
+
 test('cleanText keeps OOC by default and strips OOC including wrapped HTML/markdown when enabled', () => {
     const sample = 'สวัสดี <em>((OOC: จบ))</em> (*OOC:* ซ่อน) (เขาถอนหายใจเบาๆ)';
     assert.equal(cleanText(sample), 'สวัสดี ((OOC: จบ)) (OOC: ซ่อน) (เขาถอนหายใจเบาๆ)');

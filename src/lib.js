@@ -48,40 +48,6 @@ const BLOCK_TAGS = new Set([
     'summary',
 ]);
 
-function scanBalancedClose(source, start, openChar, closeChar) {
-    let depth = 0;
-    let sawClose = false;
-    for (let j = start; j < source.length; j++) {
-        const ch = source[j];
-        if (ch === openChar) {
-            depth += 1;
-        } else if (ch === closeChar) {
-            sawClose = true;
-            if (depth === 0) return { end: j + 1, sawClose };
-            depth -= 1;
-        }
-    }
-    return { end: -1, sawClose };
-}
-
-function scanDoubleParenClose(source, start) {
-    let depth = 0;
-    let sawClose = false;
-    for (let j = start; j < source.length; j++) {
-        const ch = source[j];
-        if (ch === '(') {
-            depth += 1;
-        } else if (ch === ')') {
-            if (source[j + 1] === ')') {
-                sawClose = true;
-                if (depth === 0) return { end: j + 2, sawClose };
-            }
-            if (depth > 0) depth -= 1;
-        }
-    }
-    return { end: -1, sawClose };
-}
-
 function joinAfterRemoval(left, right) {
     if (!left) return right.replace(/^(?:[ \t]*\r?\n)*[ \t]*/, '');
     if (!right) return left.replace(/[ \t]*(?:\r?\n[ \t]*)*$/, '');
@@ -106,38 +72,49 @@ function joinAfterRemoval(left, right) {
 }
 
 function findOocRanges(source) {
+    const hasParen = source.includes('(') && source.includes(')');
+    const hasBracket = source.includes('[') && source.includes(']');
+    if (!hasParen && !hasBracket) return [];
+
+    const n = source.length;
+    const parenMatch = hasParen ? new Int32Array(n).fill(-1) : null;
+    const bracketMatch = hasBracket ? new Int32Array(n).fill(-1) : null;
+    const parenStack = parenMatch ? [] : null;
+    const bracketStack = bracketMatch ? [] : null;
+
+    for (let j = 0; j < n; j++) {
+        const ch = source[j];
+        if (parenMatch) {
+            if (ch === '(') parenStack.push(j);
+            else if (ch === ')' && parenStack.length) parenMatch[parenStack.pop()] = j + 1;
+        }
+        if (bracketMatch) {
+            if (ch === '[') bracketStack.push(j);
+            else if (ch === ']' && bracketStack.length) bracketMatch[bracketStack.pop()] = j + 1;
+        }
+    }
+
     const ranges = [];
     let i = 0;
-    let noDoubleClose = false;
-    let noSingleParenClose = false;
-    let noBracketClose = false;
-
-    while (i < source.length) {
+    while (i < n) {
         const ch = source[i];
         let end = -1;
 
-        if (ch === '(') {
-            if (!noDoubleClose && source[i + 1] === '(') {
-                const found = scanDoubleParenClose(source, i + 2);
-                end = found.end;
-                if (end === -1 && !found.sawClose) noDoubleClose = true;
-            }
-            if (end === -1 && !noSingleParenClose) {
-                OOC_PAREN_RE.lastIndex = i;
-                const match = OOC_PAREN_RE.exec(source);
-                if (match) {
-                    const found = scanBalancedClose(source, i + match[0].length, '(', ')');
-                    end = found.end;
-                    if (end === -1 && !found.sawClose) noSingleParenClose = true;
+        if (ch === '(' && parenMatch) {
+            const closeEnd = parenMatch[i];
+            if (closeEnd !== -1) {
+                if (source[i + 1] === '(' && closeEnd === parenMatch[i + 1] + 1) {
+                    end = closeEnd;
+                } else {
+                    OOC_PAREN_RE.lastIndex = i;
+                    if (OOC_PAREN_RE.test(source)) end = closeEnd;
                 }
             }
-        } else if (ch === '[' && !noBracketClose) {
-            OOC_BRACKET_RE.lastIndex = i;
-            const match = OOC_BRACKET_RE.exec(source);
-            if (match) {
-                const found = scanBalancedClose(source, i + match[0].length, '[', ']');
-                end = found.end;
-                if (end === -1 && !found.sawClose) noBracketClose = true;
+        } else if (ch === '[' && bracketMatch) {
+            const closeEnd = bracketMatch[i];
+            if (closeEnd !== -1) {
+                OOC_BRACKET_RE.lastIndex = i;
+                if (OOC_BRACKET_RE.test(source)) end = closeEnd;
             }
         }
 
