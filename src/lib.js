@@ -201,19 +201,19 @@ export function extractQuotePreceding(quote, root = null) {
     return found ? cleanText(parts.join('')) : '';
 }
 
-export function extractMessageSegments(root, { author, bot, voices = [] } = {}) {
-    if (!root || !bot) return [];
+export function collectMessageSegments(root) {
     const segments = [];
     let narrBuffer = [];
     let blockPreceding = [];
+    let anchorNode;
+    let narrationBoundary = 0;
 
-    function flushNarration() {
-        if (!narrBuffer.length) return;
+    function flushNarration(beforeQuote = false) {
+        narrationBoundary++;
         const text = cleanText(narrBuffer.join(''));
+        if (text) segments.push({ kind: 'narr', text, anchorNode, beforeQuote });
         narrBuffer = [];
-        if (!text) return;
-        const resolved = resolveSpeaker({ narration: true, author, bot, voices });
-        segments.push({ kind: 'narr', text, ...resolved });
+        anchorNode = undefined;
     }
 
     function walk(node, inheritedSpeaker, isRoot = false) {
@@ -223,6 +223,7 @@ export function extractMessageSegments(root, { author, bot, voices = [] } = {}) 
             if (value) {
                 narrBuffer.push(value);
                 blockPreceding.push(value);
+                if (value.trim()) anchorNode = node;
             }
             return;
         }
@@ -234,25 +235,24 @@ export function extractMessageSegments(root, { author, bot, voices = [] } = {}) 
         const nextSpeaker = speakerAttr?.trim() || inheritedSpeaker;
 
         if (tag === 'br') {
-            narrBuffer.push(' ');
+            flushNarration();
             blockPreceding.push(' ');
             return;
         }
 
         if (tag === 'q') {
-            flushNarration();
+            flushNarration(true);
             const parts = [];
             for (const child of childList(node)) collectPlainText(child, parts);
             const text = cleanText(parts.join(''));
             if (text) {
-                const resolved = resolveSpeaker({
+                segments.push({
+                    kind: 'quote',
+                    text,
+                    anchorNode: node,
                     explicit: nextSpeaker,
                     preceding: cleanText(blockPreceding.join('')),
-                    author,
-                    bot,
-                    voices,
                 });
-                segments.push({ kind: 'quote', text, ...resolved });
             }
             return;
         }
@@ -268,12 +268,25 @@ export function extractMessageSegments(root, { author, bot, voices = [] } = {}) 
             return;
         }
 
+        const boundary = narrationBoundary;
+        const previousAnchor = anchorNode;
         for (const child of childList(node)) walk(child, nextSpeaker, false);
+        // Anchor after the whole inline element when it belongs to a single narration run.
+        if (!isRoot && boundary === narrationBoundary && anchorNode !== previousAnchor) anchorNode = node;
     }
 
     walk(root, '', true);
     flushNarration();
     return segments;
+}
+
+export function extractMessageSegments(root, { author, bot, voices = [] } = {}) {
+    if (!bot) return [];
+    return collectMessageSegments(root).map(({ kind, text, explicit, preceding }) => ({
+        kind,
+        text,
+        ...resolveSpeaker({ narration: kind === 'narr', explicit, preceding, author, bot, voices }),
+    }));
 }
 
 function toUint8Array(input) {

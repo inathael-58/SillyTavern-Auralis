@@ -3,11 +3,31 @@ import assert from 'node:assert/strict';
 import { DEFAULT_MODEL } from '../src/lib.js';
 import { createChatControls, createMiniPlayer } from '../src/dom.js';
 
+function insertAfter(node) {
+    const parent = this.parentElement;
+    if (!parent) return;
+    if (node.parentElement) node.remove?.();
+    const index = parent.childNodes.indexOf(this);
+    node.parentElement = parent;
+    parent.childNodes.splice(index + 1, 0, node);
+}
+
 function createTextNode(text) {
     return {
         nodeType: 3,
         textContent: String(text),
         parentElement: null,
+        get nextSibling() {
+            const siblings = this.parentElement?.childNodes;
+            return siblings?.[siblings.indexOf(this) + 1] ?? null;
+        },
+        after: insertAfter,
+        splitText(offset) {
+            const tail = createTextNode(this.textContent.slice(offset));
+            this.textContent = this.textContent.slice(0, offset);
+            this.after(tail);
+            return tail;
+        },
         cloneNode() {
             return createTextNode(this.textContent);
         },
@@ -104,14 +124,7 @@ function createElement(tag) {
                 this.children.push(child);
             }
         },
-        after(item) {
-            const parent = this.parentElement;
-            if (!parent) return;
-            if (item.parentElement) item.remove?.();
-            const idx = parent.children.indexOf(this);
-            item.parentElement = parent;
-            parent.children.splice(idx + 1, 0, item);
-        },
+        after: insertAfter,
         remove() {
             const parent = this.parentElement;
             if (!parent) return;
@@ -306,6 +319,100 @@ function createDomHarness(t) {
         setSendFormRect: rect => { sendFormRect = rect; },
         setUserActivation: value => { isActive = value; },
     };
+}
+
+const segmentCases = [
+    {
+        name: 'places the narration button between two quote buttons',
+        content: [['q', 'Q1'], ' N1 ', ['q', 'Q2']],
+        layout: ['Q1', 'quote:0', ' N1', 'narr:1', ' ', 'Q2', 'quote:2'],
+        order: ['Q1', 'N1', 'Q2'],
+    },
+    {
+        name: 'gives narration on both sides of a quote separate buttons',
+        content: ['N1 ', ['q', 'Q1'], ' N2'],
+        layout: ['N1', 'narr:0', ' ', 'Q1', 'quote:1', ' N2', 'narr:2'],
+        order: ['N1', 'Q1', 'N2'],
+    },
+    {
+        name: 'skips a whitespace-only gap between quotes',
+        content: [['q', 'Q1'], ' ', ['q', 'Q2']],
+        layout: ['Q1', 'quote:0', ' ', 'Q2', 'quote:1'],
+        order: ['Q1', 'Q2'],
+    },
+    {
+        name: 'anchors narration after its final inline emphasis element',
+        content: ['Some ', ['em', 'narration'], ' ', ['q', 'Q1']],
+        layout: ['Some ', 'narration', 'narr:0', ' ', 'Q1', 'quote:1'],
+        order: ['Some narration', 'Q1'],
+    },
+    {
+        name: 'separates narration runs at line breaks',
+        content: ['N1', ['br'], 'N2'],
+        layout: ['N1', 'narr:0', '', 'N2', 'narr:1'],
+        order: ['N1', 'N2'],
+    },
+];
+
+for (const { name, content, layout, order } of segmentCases) {
+    test(name, async t => {
+        const { body } = createDomHarness(t);
+        const message = createElement('div');
+        message.className = 'mes';
+        const extraButtons = createElement('div');
+        extraButtons.className = 'extraMesButtons';
+        const mesText = createElement('div');
+        mesText.className = 'mes_text';
+        const paragraph = createElement('p');
+        for (const item of content) {
+            if (typeof item === 'string') {
+                paragraph.append(item);
+            } else {
+                const [tag, text] = item;
+                const element = createElement(tag);
+                if (text) element.append(text);
+                paragraph.append(element);
+            }
+        }
+        mesText.append(paragraph);
+        message.append(extraButtons, mesText);
+        body.append(message);
+
+        const played = [];
+        const queued = [];
+        const settings = { showQuoteButtons: true, showNarrationButtons: true, voices: [] };
+        const controls = createChatControls({
+            state: { settings: () => settings, bot: () => ({ enabled: true, voiceMap: {} }) },
+            getContext: () => ({}),
+            play: clip => played.push(clip.text),
+            playMessage: ({ segments }) => queued.push(...segments.map(segment => segment.text)),
+            open() {},
+        });
+        const paragraphLayout = () => paragraph.childNodes.map(node => {
+            if (node.tagName !== 'BUTTON') return node.textContent;
+            const kind = node.className.includes('aur-btn-quote') ? 'quote' : 'narr';
+            return kind + ':' + node.dataset.aurSegmentId;
+        });
+
+        controls.refresh();
+        assert.deepEqual(paragraphLayout(), layout);
+        const buttons = paragraph.querySelectorAll('.aur-btn');
+        controls.refresh();
+        assert.deepEqual(paragraphLayout(), layout);
+        assert.deepEqual(paragraph.querySelectorAll('.aur-btn'), buttons);
+
+        for (const control of buttons) await control.click();
+        await message.querySelector('.aur-btn-mes').click();
+        assert.deepEqual(played, order);
+        assert.deepEqual(queued, order);
+
+        settings.showNarrationButtons = false;
+        controls.refresh();
+        assert.equal(paragraph.querySelectorAll('.aur-btn-narr').length, 0);
+        settings.showNarrationButtons = true;
+        controls.refresh();
+        assert.deepEqual(paragraphLayout(), layout);
+    });
 }
 
 test('mini-player positions above #send_form, stitches WAV export, and retains share button on iOS second tap', async t => {

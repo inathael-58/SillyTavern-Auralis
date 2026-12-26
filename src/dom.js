@@ -1,6 +1,7 @@
 import { exportWav } from './audio.js';
 import {
     cleanText,
+    collectMessageSegments,
     extractMessageSegments,
     extractQuotePreceding,
     extractQuoteSpeaker,
@@ -74,9 +75,9 @@ function bindPress(control, tap, longPress) {
 
 const EXCLUDED = '.aur-btn, [hidden], [aria-hidden="true"], script, style, hud, code, pre, think, details:not([open]), iframe, svg, table, template, noscript';
 
-function readable(node, omitQuotes = false) {
+function readable(node) {
     const clone = node.cloneNode(true);
-    clone.querySelectorAll(EXCLUDED + (omitQuotes ? ', q' : '')).forEach(element => element.remove());
+    clone.querySelectorAll(EXCLUDED).forEach(element => element.remove());
     clone.querySelectorAll('br').forEach(element => element.replaceWith(' '));
     return cleanText(clone.textContent);
 }
@@ -340,6 +341,7 @@ export function createMiniPlayer({ state, audio }) {
 
 export function createChatControls({ state, getContext, play, playMessage, open }) {
     const controls = new WeakMap();
+    const inlineControls = new WeakMap();
     const popup = button('อ่าน', ICONS.idle, 'aur-btn aur-selection');
     popup.hidden = true;
     document.body.append(popup);
@@ -381,23 +383,37 @@ export function createChatControls({ state, getContext, play, playMessage, open 
         });
     }
 
-    function inject(target, kind, enabled) {
-        const existing = controls.get(target);
-        if (!enabled) {
-            existing?.remove();
-            controls.delete(target);
-            return;
-        }
-        const quote = kind === 'quote';
-        const control = existing ?? button('', ICONS.idle, 'aur-btn aur-btn-' + kind);
-        if (!existing) {
-            controls.set(target, control);
-            control.setAttribute('aria-label', quote ? 'อ่านบทพูด' : 'อ่านบรรยาย');
-            setButtonStatus(control, 'idle');
-            connect(control, () => quote ? quoteClip(target) : clip(readable(target, true), { narration: true }));
-        }
-        if (quote && target.nextSibling !== control) target.after(control);
-        if (!quote && target.lastChild !== control) target.append(control);
+    function injectInlineButtons(mesText, settings) {
+        // Segment the original DOM before inserting buttons or splitting text nodes.
+        const segments = mesText.closest(EXCLUDED) ? [] : collectMessageSegments(mesText);
+        const stale = new Set(mesText.querySelectorAll('.aur-btn-quote, .aur-btn-narr'));
+        segments.forEach(({ kind, text, anchorNode, beforeQuote }, index) => {
+            const quote = kind === 'quote';
+            if (quote ? !settings.showQuoteButtons : !settings.showNarrationButtons || !anchorNode.parentElement?.closest('p')) {
+                return;
+            }
+
+            let entry = inlineControls.get(anchorNode);
+            if (!entry) {
+                const control = button('', ICONS.idle, 'aur-btn aur-btn-' + kind);
+                entry = { control, text };
+                inlineControls.set(anchorNode, entry);
+                control.setAttribute('aria-label', quote ? 'อ่านบทพูด' : 'อ่านบรรยาย');
+                setButtonStatus(control, 'idle');
+                connect(control, () => quote ? quoteClip(anchorNode) : clip(entry.text, { narration: true }));
+            }
+            entry.text = text;
+            const { control } = entry;
+            control.dataset.aurSegmentId = String(index);
+            stale.delete(control);
+
+            if (beforeQuote && anchorNode.nodeType === 3) {
+                const trimmedLength = anchorNode.textContent.trimEnd().length;
+                if (trimmedLength < anchorNode.textContent.length) anchorNode.splitText(trimmedLength);
+            }
+            if (anchorNode.nextSibling !== control) anchorNode.after(control);
+        });
+        for (const control of stale) control.remove();
     }
 
     function injectMessageButton(message) {
@@ -452,15 +468,8 @@ export function createChatControls({ state, getContext, play, playMessage, open 
         const messages = scoped ? [root] : Array.from(root.querySelectorAll('.mes'));
         for (const message of messages) {
             injectMessageButton(message);
-        }
-        for (const quote of root.querySelectorAll('.mes_text q')) {
-            inject(quote, 'quote', settings.showQuoteButtons && !quote.closest(EXCLUDED));
-        }
-        for (const paragraph of root.querySelectorAll('.mes_text p')) {
-            const hasButton = controls.get(paragraph)?.parentElement === paragraph;
-            const enabled = settings.showNarrationButtons && !paragraph.closest(EXCLUDED)
-                && (hasButton || !!readable(paragraph, true));
-            inject(paragraph, 'narr', enabled);
+            const mesText = message.querySelector('.mes_text');
+            if (mesText) injectInlineButtons(mesText, settings);
         }
         if (!scoped) updateSelection();
     }
